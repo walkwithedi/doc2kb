@@ -14,6 +14,9 @@ import zipfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'scripts'))
 sys.path.insert(0, ROOT)
+
+if os.name == 'nt':     # upgrade in place is not offered on Windows; the copy check runs on Linux CI
+    raise unittest.SkipTest('upgrade in place is Linux only (test_windows.py covers the refusal)')
 import check_tool_upgrade as ctu  # noqa: E402
 
 RELEASE = ['doc2kb_core.py', 'doc2kb_inc.py', 'doc2kb.sh', 'doc2kb_dedup.py', 'doc2kb_web.py', 'doc2kb.html', '文档转知识库.desktop',

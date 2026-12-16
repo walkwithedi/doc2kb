@@ -731,6 +731,7 @@ class BatchTest(Tmp):
         run(self.args(src))
         self.assertEqual(sorted(os.listdir(self.p("out"))), ["_batch-report.txt", "_image-list.md", "kb.md"])
 
+    @unittest.skipIf(os.name == "nt", "interrupts the run with SIGINT, which Windows cannot send to a child")
     def test_continue_unfinished_run(self):
         src = self.make(9)
         env = dict(os.environ, PYTHONIOENCODING="utf-8", LOG_LEVEL="ERROR")
