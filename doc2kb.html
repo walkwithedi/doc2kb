@@ -1693,8 +1693,15 @@ function cellText(tr, text, cls) {
   return td;
 }
 function icon(id) { const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'), u = document.createElementNS('http://www.w3.org/2000/svg', 'use'); u.setAttribute('href', '#i-' + id); s.setAttribute('aria-hidden', 'true'); s.appendChild(u); return s; }
-function dirname(p) { const i = p.lastIndexOf('/'); return i > 0 ? p.slice(0, i) : '/'; }
-function joinPath(dir, name) { return dir === '/' ? '/' + name : dir + '/' + name; }
+// paths use the service's separator: / on Linux, \ on Windows (where C:\ is a root of its own)
+function pathSep() { return (status && status.sep) || '/'; }
+function dirname(p) {
+  if (pathSep() === '/') { const i = p.lastIndexOf('/'); return i > 0 ? p.slice(0, i) : '/'; }
+  const i = Math.max(p.lastIndexOf('\\'), p.lastIndexOf('/'));
+  if (i < 0) return p;
+  return i <= 2 ? p.slice(0, i + 1) : p.slice(0, i);
+}
+function joinPath(dir, name) { return /[\\/]$/.test(dir) ? dir + name : dir + pathSep() + name; }
 
 function serviceGone(msg) {
   if (!alive) return;
@@ -2662,6 +2669,11 @@ $('up-rollback').addEventListener('click', async () => {
 });
 function openUpgrade(focusRollback) {
   $('up-open').setAttribute('aria-expanded', 'true'); openDialog('upgrade');
+  if (status && status.upgrade_off) {     // Windows: no upgrade in place, only how to do it by hand
+    $('up-drop').hidden = true; $('up-dir-label').hidden = true; $('up-rollback').hidden = true;
+    upSay('warn', status.upgrade_off);
+    return;
+  }
   upStatus().then(() => { if (focusRollback && !$('up-rollback').disabled) $('up-rollback').focus(); })
     .catch(err => upSay('bad', L.up.infoFailed(upWhy(err))));
 }

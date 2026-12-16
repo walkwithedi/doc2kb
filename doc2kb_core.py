@@ -40,6 +40,7 @@ import os
 import posixpath
 import re
 import shutil
+import signal
 import struct
 import subprocess
 import sys
@@ -5554,6 +5555,10 @@ def main(argv=None):
             _stream.reconfigure(errors='replace')
         except (AttributeError, ValueError):
             pass  # a stream that cannot be reconfigured keeps its encoding
+
+    if hasattr(signal, 'SIGBREAK'):
+        # Windows: a cancel arrives as CTRL_BREAK; taken as an interrupt, the temporary folders are removed
+        signal.signal(signal.SIGBREAK, signal.default_int_handler)
 
     ap = build_parser()
     args = ap.parse_args(argv)
