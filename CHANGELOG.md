@@ -2,6 +2,11 @@
 
 Releases follow VERSION; merging a version change to main publishes v<version> (.github/workflows/release.yml).
 
+## 2.8.1
+
+- `文档转知识库.bat`: the same entry for when .pyw files do not open with Python; it finds Python 3.8 or later through `py -3` or `python` and starts the interface with pythonw, or says how to install Python. The release zip carries it.
+- doc2kb.html opened as a file (double-clicked instead of started by the tool) says so and names the launcher for Windows and Linux, instead of a loading error.
+
 ## 2.8.0
 
 - Windows 10 / 11 with Python 3.8 or later, standard library only, from the same folder. SPEC 8.4 item 23c.

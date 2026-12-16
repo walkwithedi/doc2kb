@@ -12,7 +12,7 @@ const {spawn, execFileSync} = require('child_process');
 const {chromium} = require('playwright');
 
 const ROOT = path.resolve(__dirname, '..');
-const FILES = ['doc2kb_core.py', 'doc2kb.sh', 'doc2kb_dedup.py', 'doc2kb_web.py', 'doc2kb.html', '文档转知识库.desktop',
+const FILES = ['doc2kb_core.py', 'doc2kb_inc.py', 'doc2kb.sh', 'doc2kb_dedup.py', 'doc2kb_web.py', 'doc2kb.html', '文档转知识库.desktop',
   'tool_upgrade.py', 'upgrade-keep.txt', 'TOOL_UPGRADE_VERSION', 'SPEC.md', 'README.md', 'README.zh-CN.md', 'LICENSE',
   'CHANGELOG.md', 'VERSION'];
 const ZIPPER = `
