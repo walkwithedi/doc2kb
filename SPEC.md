@@ -548,7 +548,9 @@ duplicate handling and reports:
 
 `doc2kb_web.py` serves `doc2kb.html`; the desktop launcher `文档转知识库.desktop` (its file name matches `Name[zh_CN]`, so it does not clash
 with other tools' launchers when sent to the desktop), on Windows `文档转知识库.pyw` (run by pythonw, no
-console), and `doc2kb.sh` without arguments start it. Four tabs:
+console) or `文档转知识库.bat` (for when .pyw files are not associated with Python: tries `py -3`, then
+`python`, needs 3.8 or later, starts `doc2kb_web.py` with the pythonw beside it, or minimised with python when
+there is none; without Python it says so and waits for a key), and `doc2kb.sh` without arguments start it. Four tabs:
 
 1. **Folder batch**: choose the source folder -> optional date filter -> scan -> **confirm or untick
    the file list** -> output folder -> options -> run -> result
