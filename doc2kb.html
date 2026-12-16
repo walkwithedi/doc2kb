@@ -1410,7 +1410,8 @@ const S = {
     dedup_cancelled: 'Cancelled; the file was not changed.',
     foot_rule: 'Closing this page stops the service; "Quit" stops it at once. A running task is finished first.',
     version: 'Version {0}',
-    closed: 'The service has stopped; you can close this page. Start it again with 文档转知识库.desktop.',
+    closed: 'The service has stopped; you can close this page. Start it again with 文档转知识库.desktop (文档转知识库.pyw on Windows).',
+    opened_directly: 'This page only works when the tool opens it, not as a file. Close it and double-click 文档转知识库.pyw (Windows) or 文档转知识库.desktop (Linux) in the doc2kb folder; the browser then opens the page by itself.',
     closed_wait: 'The service stops when the current task ends; you can close this page.',
     quit_running: 'A task is running. The service stops when it ends.\n\nQuit?',
     b_roots: 'Start at', b_up: 'Up one level', b_go: 'Go', b_pick: 'Use this folder', b_add: 'Add ticked files', b_close: 'Close',
@@ -1551,6 +1552,7 @@ const S = {
     foot_rule: '关闭本页后服务自动退出；点「退出」立即结束。有任务运行时，等任务结束再退出。',
     version: '版本 {0}',
     closed: '服务已退出，可关闭本页。需要再用时重新双击「文档转知识库」。',
+    opened_directly: '这个页面要由工具打开，直接双击 doc2kb.html 用不了。请关掉本页，在 doc2kb 文件夹里双击「文档转知识库.pyw」（Windows）或「文档转知识库.desktop」（麒麟、Ubuntu），浏览器会自动打开页面。',
     closed_wait: '服务将在当前任务结束后退出，可关闭本页。',
     quit_running: '有任务正在运行，服务会等它结束后再退出。\n\n确定退出？',
     b_roots: '从这里开始', b_up: '上一级', b_go: '转到', b_pick: '选这个目录', b_add: '添加勾选的文件', b_close: '收起',
@@ -2711,7 +2713,13 @@ $('help-open').addEventListener('click', () => openDialog('dlg-help'));
 // ---------- start
 applyTexts();
 upTexts();
-api('/api/status').then(s => {
+if (location.protocol === 'file:') {
+  // opened as a file (double-clicked doc2kb.html): there is no service behind it, so say how to start the tool
+  let lang = /^zh/i.test(navigator.language || '') ? 'zh' : 'en';
+  try { lang = localStorage.getItem('doc2kb-lang') || lang; } catch (e) { /* no storage */ }
+  setLang(lang, false); applyTexts(); upTexts();
+  serviceGone(t('opened_directly'));
+} else api('/api/status').then(s => {
   status = s;
   let lang = s.lang;
   try { lang = localStorage.getItem('doc2kb-lang') || lang; } catch (e) { /* no storage */ }
