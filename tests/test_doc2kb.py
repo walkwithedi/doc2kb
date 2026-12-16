@@ -779,6 +779,7 @@ class BatchTest(Tmp):
         self.assertFalse(os.path.exists(self.p("out", core.WORK_DIR)))
 
 
+@unittest.skipIf(os.name == "nt", "doc2kb.sh needs bash; on Windows doc2kb_inc.py is run directly (test_inc.py)")
 class ShellTest(Tmp):
     def sh(self, *args, lang="en"):
         return run(["bash", os.path.join(TOOL, "doc2kb.sh"), *args], check=False, env={"DOC2KB_LANG": lang})

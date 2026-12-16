@@ -28,6 +28,18 @@ jobs:
         run: python scripts/check_repo.py
       - name: shellcheck
         run: shellcheck -S warning doc2kb.sh .githooks/* .claude/hooks/session-start.sh
+  windows:
+    # The same code on Windows (the oldest supported Python there): doc2kb_inc.py, the service with its
+    # Windows branches (path separator, drives, no upgrade in place, cancel through the process group).
+    # doc2kb.sh and the bash flows are skipped; PDF tests skip themselves without poppler.
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.8"
+      - name: Unit tests
+        run: python -m unittest discover -s tests -v
   web:
     # The browser page (layout and flows, Upgrade and Roll back) with Playwright and Chromium.
     runs-on: ubuntu-24.04

@@ -28,6 +28,7 @@ class Server:
         env = dict(os.environ, PYTHONIOENCODING="utf-8", LOG_LEVEL=log_level)
         if home:
             env["HOME"] = home
+            env["USERPROFILE"] = home       # what ~ means on Windows
         self.err = tempfile.TemporaryFile(mode="w+", encoding="utf-8")
         self.proc = subprocess.Popen([sys.executable, WEB, "--no-browser", "--lang", lang],
                                      stdout=subprocess.PIPE, stderr=self.err,
@@ -266,7 +267,7 @@ class WebTest(unittest.TestCase):
 
 
 class TaskTest(unittest.TestCase):
-    """Incremental tasks: kept in ~/.config/doc2kb/watch_tasks.conf, run through doc2kb.sh."""
+    """Incremental tasks: kept in ~/.config/doc2kb/watch_tasks.conf, run through doc2kb_inc.py."""
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="doc2kb_web_task_")

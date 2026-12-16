@@ -10,6 +10,9 @@ The conversion itself is doc2kb_core.py, run as a child process with the same op
 command line; this program only collects the choices, reads the core's progress lines and shows
 the result.
 
+The same program runs on Windows (double-click 文档转知识库.pyw): the folder is opened in Explorer,
+messages without a console go to a message box, and upgrade in place is not offered.
+
 Usage:
     python3 doc2kb_web.py [--no-browser] [--lang en|zh] [--log-level LEVEL]
 """
@@ -46,11 +49,12 @@ log = logging.getLogger('doc2kb_web')
 
 PAGE_FILE = os.path.join(HERE, 'doc2kb.html')
 CORE = os.path.join(HERE, 'doc2kb_core.py')
-SHELL = os.path.join(HERE, 'doc2kb.sh')
+INC = os.path.join(HERE, 'doc2kb_inc.py')
+IS_WIN = os.name == 'nt'
 DEDUP = os.path.join(HERE, 'doc2kb_dedup.py')
 VERSION_FILE = os.path.join(HERE, 'VERSION')
 LOG_NAME = 'doc2kb_web.log'
-UPGRADE_MAIN = ('doc2kb_web.py', 'doc2kb_core.py', 'doc2kb.sh', 'doc2kb.html')   # a release must carry these
+UPGRADE_MAIN = ('doc2kb_web.py', 'doc2kb_core.py', 'doc2kb_inc.py', 'doc2kb.sh', 'doc2kb.html')   # a release must carry these
 RESTART_ARGS = []       # arguments for the restart on the new version after an upgrade
 PING_TIMEOUT = 600      # seconds without a heartbeat before a page counts as closed (fallback only)
 OPEN_TIMEOUT = 120      # seconds to wait for the first page before exiting
@@ -102,6 +106,11 @@ MESSAGES = {
     'no_xdg_open': ('xdg-open not found; open the folder yourself: %s',
                     '未找到 xdg-open，请手动打开：%s'),
     'cannot_run': ('cannot start doc2kb_core.py: %s', '无法启动 doc2kb_core.py：%s'),
+    'upgrade_off': ('Upgrade in place is not available on Windows: unpack the new release and copy the files of '
+                    'its doc2kb folder over this folder (doc2kb_web.log and the incremental tasks are not touched), '
+                    'then double-click 文档转知识库.pyw again.',
+                    'Windows 上不支持原地升级：请把新版 zip 解压，用其中 doc2kb 目录里的文件覆盖本工具目录'
+                    '（doc2kb_web.log 与增量任务设置不受影响），再重新双击「文档转知识库.pyw」。'),
     'tell_page_missing': ('Page file %s not found. Unpack the whole doc2kb folder again.',
                           '找不到页面文件 %s，请重新解压完整的 doc2kb 目录。'),
     'tell_no_browser': ('Could not open a browser. Open this address in one: %s',
@@ -136,7 +145,13 @@ def detect_lang():
     if lang in core.LANGS:
         return lang
     loc = os.environ.get('LC_ALL') or os.environ.get('LC_MESSAGES') or os.environ.get('LANG') or ''
-    return 'zh' if loc.startswith('zh') else 'en'
+    if loc or not IS_WIN:
+        return 'zh' if loc.startswith('zh') else 'en'
+    try:    # Windows sets no locale variable: a Chinese display language means Chinese
+        import ctypes
+        return 'zh' if ctypes.windll.kernel32.GetUserDefaultUILanguage() & 0x3ff == 0x04 else 'en'
+    except (ImportError, AttributeError, OSError):
+        return 'en'
 
 
 def read_version():
@@ -186,6 +201,9 @@ def file_kind(name):
 def roots():
     """Starting points for the folder browser: home, file system root and mount folders."""
     home = os.path.expanduser('~')
+    if IS_WIN:      # home and the drives that exist
+        import string
+        return [home] + [d + ':\\' for d in string.ascii_uppercase if os.path.isdir(d + ':\\')]
     out = [home, '/']
     user = os.path.basename(home)
     for d in ('/media/' + user, '/run/media/' + user, '/media', '/mnt'):
@@ -330,11 +348,13 @@ class Job:
         # DOC2KB_PROGRESS: doc2kb.sh passes the converter's progress lines on as they come
         env = dict(os.environ, PYTHONIOENCODING='utf-8', DOC2KB_LANG=LANG, DOC2KB_PROGRESS='1')
         try:
-            # a session of its own, so a cancel reaches doc2kb.sh and the converter it starts
+            # a session (on Windows a process group) of its own, so a cancel reaches doc2kb_inc.py
+            # and the converter it starts
+            group = ({'creationflags': subprocess.CREATE_NEW_PROCESS_GROUP | 0x08000000} if IS_WIN
+                     else {'start_new_session': True})       # 0x08000000: CREATE_NO_WINDOW
             proc = subprocess.Popen(argv, env=env, stdin=subprocess.DEVNULL,
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                    universal_newlines=True, encoding='utf-8', errors='replace',
-                                    start_new_session=True)
+                                    universal_newlines=True, encoding='utf-8', errors='replace', **group)
         except OSError as e:
             log.error('cannot run %s: %s', argv[0], e)
             self._line(M('cannot_run', e))
@@ -375,7 +395,22 @@ class Job:
     @staticmethod
     def _interrupt(proc):
         """SIGINT first, so the core removes its private temporary folder; then stronger.
-        The signal goes to the step's whole process group."""
+        The signal goes to the step's whole process group. On Windows: CTRL_BREAK to the group (the
+        core and doc2kb_inc.py take it as an interrupt), then taskkill of the whole process tree."""
+        if IS_WIN:
+            try:
+                os.kill(proc.pid, signal.CTRL_BREAK_EVENT)
+                proc.wait(CANCEL_WAIT)
+                return
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+            subprocess.run(['taskkill', '/T', '/F', '/PID', str(proc.pid)], stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=0x08000000)
+            try:
+                proc.wait(5)
+            except subprocess.TimeoutExpired:
+                pass
+            return
         for sig, wait in ((signal.SIGINT, CANCEL_WAIT), (signal.SIGTERM, 5), (signal.SIGKILL, 5)):
             try:
                 os.killpg(proc.pid, sig)
@@ -735,7 +770,7 @@ def write_tasks(tasks):
 
 
 def last_run(out):
-    """When doc2kb.sh last finished a run into this output folder, or None (no watermark yet)."""
+    """When doc2kb_inc.py last finished a run into this output folder, or None (no watermark yet)."""
     try:
         with open(os.path.join(out, '.doc2kb_watch_state'), encoding='utf-8') as f:
             for line in f:
@@ -787,7 +822,7 @@ def change_tasks(data):
 
 
 def task_steps(data):
-    """The steps of a tasks run: doc2kb.sh -s SOURCE -o OUTPUT, with -d DAYS before the first run
+    """The steps of a tasks run: doc2kb_inc.py -s SOURCE -o OUTPUT, with -d DAYS before the first run
     and -n for a preview."""
     try:
         days = int(data.get('days') or 30)
@@ -810,7 +845,7 @@ def task_steps(data):
             step['argv'] = None
             step['error'] = M('path_missing', M('src'), t['src'])
         else:
-            argv = ['bash', SHELL, '-s', t['src'], '-o', t['out']]
+            argv = [sys.executable, '-u', INC, '-s', t['src'], '-o', t['out']]
             if first:
                 argv += ['-d', str(days)]
             if dry:
@@ -844,7 +879,7 @@ class WebState:
         self.quit = threading.Event()
         self.job = Job()
         self.upgrade = (tool_upgrade.WebJob(HERE, UPGRADE_MAIN, LANG, busy=lambda: self.job.running)
-                        if tool_upgrade else None)
+                        if tool_upgrade and not IS_WIN else None)
 
     def upgrading(self):
         return bool(self.upgrade and (self.upgrade.running or self.upgrade.restart.is_set()))
@@ -883,10 +918,20 @@ class WebState:
 
 
 def tell_user(msg):
-    """Started from the launcher there is no terminal: show the message with zenity or notify-send."""
+    """Started from the launcher there is no terminal: show the message with zenity or notify-send,
+    on Windows in a message box (in a thread of its own, so the service goes on)."""
     log.warning('%s', msg)
     print(msg, flush=True)
     if sys.stdout.isatty():
+        return
+    if IS_WIN:
+        try:
+            import ctypes
+            box = ctypes.windll.user32.MessageBoxW
+        except (ImportError, AttributeError, OSError):
+            return
+        threading.Thread(target=box, args=(None, msg, 'doc2kb', 0x40 | 0x10000 | 0x40000), daemon=True).start()
+        time.sleep(0.2)     # a message right before exit still gets its window
         return
     for cmd in (['zenity', '--info', '--no-wrap', '--no-markup', '--text=' + msg], ['notify-send', msg]):
         if not has_tool(cmd[0]):
@@ -1010,7 +1055,8 @@ class Handler(BaseHTTPRequestHandler):
                 'out_suffix': core.T('out_dir_suffix'),
                 'roots': roots(), 'core': os.path.isfile(CORE),
                 'tools': {'pdftotext': has_tool('pdftotext'), 'montage': has_tool('montage'),
-                          'xdg-open': has_tool('xdg-open')},
+                          'xdg-open': IS_WIN or has_tool('xdg-open')},     # can open the output folder
+                'sep': os.sep, 'upgrade_off': M('upgrade_off') if IS_WIN else '',
                 'job': self.state.job.snapshot(),
             })
         elif url.path == '/api/ls':
@@ -1142,6 +1188,10 @@ class Handler(BaseHTTPRequestHandler):
             if not out or not os.path.isdir(out):
                 self.send_json(400, {'error': M('path_missing', M('out'), out or '')})
                 return
+            if IS_WIN:
+                os.startfile(out)   # noqa: the folder in Explorer
+                self.send_json(200, {'ok': True})
+                return
             if not has_tool('xdg-open'):
                 self.send_json(500, {'error': M('no_xdg_open', out)})
                 return
@@ -1234,6 +1284,9 @@ def listen_again(port, timeout=10):
 
 def main(argv=None):
     global LANG
+    for name in ('stdout', 'stderr'):        # pythonw (文档转知识库.pyw) has no console
+        if getattr(sys, name) is None:
+            setattr(sys, name, open(os.devnull, 'w'))
     ap = argparse.ArgumentParser(description='Browser interface of doc2kb (what the desktop launcher starts).')
     ap.add_argument('--no-browser', action='store_true', help='do not open a browser, only print the address')
     ap.add_argument('--lang', choices=core.LANGS, default=None,
@@ -1252,6 +1305,9 @@ def main(argv=None):
     core.set_lang(LANG)
     RESTART_ARGS[:] = ['--log-level', args.log_level]
     if args.upgrade or args.rollback:
+        if IS_WIN:
+            print(M('upgrade_off'), file=sys.stderr)
+            return 1
         if not tool_upgrade:
             print(M('upgrade_missing'), file=sys.stderr)
             return 1

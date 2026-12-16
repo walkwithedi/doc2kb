@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Repository checks that tests do not cover.
 
-  1. every Python file compiles
+  1. every Python file (.py, .pyw) compiles
   2. doc2kb.sh passes bash -n
   3. the tool's own scripts import only the standard library (and each other)
   4. VERSION holds a version, and CHANGELOG.md has a section for it
@@ -21,15 +21,16 @@ import sys
 log = logging.getLogger("check_repo")
 LOG_FORMAT = "%(asctime)s [%(levelname)s] %(name)s.%(funcName)s:%(lineno)d - %(message)s"
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-TOOL_SCRIPTS = ["doc2kb_core.py", "doc2kb_dedup.py", "doc2kb_web.py", "tool_upgrade.py"]
-LOCAL_MODULES = {"doc2kb_core", "doc2kb_dedup", "tool_upgrade"}
+TOOL_SCRIPTS = ["doc2kb_core.py", "doc2kb_dedup.py", "doc2kb_inc.py", "doc2kb_web.py", "tool_upgrade.py",
+                "文档转知识库.pyw"]
+LOCAL_MODULES = {"doc2kb_core", "doc2kb_dedup", "doc2kb_inc", "doc2kb_web", "tool_upgrade"}
 
 
 def python_files():
     for d, dirs, files in os.walk(ROOT):
         dirs[:] = [x for x in dirs if not x.startswith(".") and x != "__pycache__"]
         for f in files:
-            if f.endswith(".py"):
+            if f.endswith((".py", ".pyw")):
                 yield os.path.join(d, f)
     for d in (".claude/hooks",):
         for f in sorted(os.listdir(os.path.join(ROOT, d))):

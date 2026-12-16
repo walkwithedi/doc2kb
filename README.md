@@ -17,7 +17,8 @@ Supports `.docx` `.xlsx` `.xlsm` `.pptx` `.pdf` `.eml`, the legacy `.doc` `.xls`
 | File | What it is |
 | --- | --- |
 | `doc2kb_core.py` | the converter: parsing, extraction, picture export and output. Command line with options for everything, no interface code. |
-| `doc2kb.sh` | entry script: without arguments it starts the browser interface; with arguments the incremental command-line mode for cron |
+| `doc2kb.sh` | entry script: without arguments it starts the browser interface; with arguments it runs the incremental command-line mode `doc2kb_inc.py`, for cron |
+| `doc2kb_inc.py` | the incremental command-line mode (Python, the same on Linux and Windows); on Windows run it directly, for the Task Scheduler |
 | `doc2kb_web.py`, `doc2kb.html` | browser interface: a local web service (127.0.0.1 only) and its page: folder batch, chosen files, incremental tasks, duplicate clean-up |
 | `文档转知识库.desktop` | desktop launcher for the browser interface |
 | `doc2kb_dedup.py` | removes sections from a merged or incremental file whose text is already in other output files, after a folder was moved or renamed |
@@ -33,6 +34,7 @@ Supports `.docx` `.xlsx` `.xlsm` `.pptx` `.pdf` `.eml`, the legacy `.doc` `.xls`
   - a web browser: the browser interface only
   - `montage` (ImageMagick): contact sheets only
 - Run `doc2kb.sh` with bash, not sh.
+- Windows 10 / 11: Python 3.8 or later (the official installer, with pythonw.exe). Double-click `文档转知识库.pyw` for the browser interface and run `python doc2kb_inc.py` for the incremental mode; bash is not needed. PDF needs the Windows build of poppler: unpack it and add its `bin` folder to the PATH environment variable (`pdftotext -v` in a command prompt shows the version); without it PDFs are skipped with a note as before.
 
 Get it from [Releases](../../releases) (`doc2kb-<version>.zip`) or clone this repository.
 
@@ -44,7 +46,7 @@ Messages and the labels written into the output (headings, notes, table headers)
 
 ### Browser
 
-Double-click `文档转知识库.desktop`, or run `./doc2kb.sh` without arguments (or `python3 doc2kb_web.py`). The page opens in the browser with four tabs; switching tabs keeps each tab's state:
+Double-click `文档转知识库.desktop` (on Windows `文档转知识库.pyw`), or run `./doc2kb.sh` without arguments (or `python3 doc2kb_web.py`). The page opens in the browser with four tabs; switching tabs keeps each tab's state:
 
 - **Folder batch**, in three steps: 1 choose the source folder (type the path or use "Browse…"), optionally a date, and press "Scan"; 2 untick the files you do not want; 3 check the output folder (default `<source>/_doc2kb`, `_知识库` in Chinese), the output mode (merge into one md, or one md per document) and the options. Steps 2 and 3 open after the scan. The summary on the right shows source, ticked files, output and mode, with the start button "Convert N documents". The result shows converted, duplicate and failed documents and the character count, the summary and the report; "Open output folder" opens it.
 - **Chosen files**: add documents or archives from one or more folders and start; they are always converted again (you are asked before md files of the same name are replaced).
@@ -93,6 +95,18 @@ Options (each long option has a one-letter short form; type the short ones):
 
 Exit codes: 0 done (also when nothing was new), 1 option or environment error, 2 processing failed, 3 first run without a time range.
 
+On Windows: the tasks are kept in `<user folder>\.config\doc2kb\watch_tasks.conf` as well; the folder browser starts at the user folder and the drives; "Open output folder" opens Explorer; messages without a console (no browser, for example) appear in a message box. Put a shortcut to `文档转知识库.pyw` on the desktop (right-click, Send to, Desktop), not a copy; when double-clicking the .pyw does nothing, run `py doc2kb_web.py` in a command prompt.
+
+`doc2kb.sh` with arguments only starts `doc2kb_inc.py` with every argument unchanged: the options, messages, output and exit codes are the same, and `python3 doc2kb_inc.py -s SOURCE -o OUTPUT` works as well.
+
+On Windows use `doc2kb_inc.py` and the Task Scheduler. Run once in a command prompt (with your own paths, each in full; `py -c "import sys; print(sys.executable)"` shows the folder of pythonw.exe):
+
+```
+schtasks /Create /SC DAILY /ST 18:30 /TN doc2kb-documents /TR "\"<pythonw.exe>\" \"<doc2kb folder>\doc2kb_inc.py\" -s \"<source folder>\" -o \"<output folder>\""
+```
+
+`schtasks /Query /TN doc2kb-documents` lists it and `schtasks /Delete /TN doc2kb-documents /F` removes it; each run is recorded in `_watch.log` in the output folder. On Windows the file system change time used to decide what changed is the creation time, so files newly copied in are still found.
+
 ### The converter directly
 
 ```bash
@@ -136,6 +150,8 @@ Unpack the first release into a folder of your choice that you will keep and sen
 3. Choose Upgrade to vX.Y.Z. Stage text is shown while it runs and the buttons are disabled; a running task is waited for. The service then starts again on the new version at the same address and the page reconnects.
 
 On the command line: `python3 doc2kb_web.py --upgrade doc2kb-vX.Y.Z.zip` or `./doc2kb.sh --upgrade doc2kb-vX.Y.Z.zip` shows the same check and asks (`--yes` skips the question).
+
+Upgrade in place is not available on Windows (the page's Upgrade, `--upgrade` and `--rollback` only explain this): close the browser interface, unpack the new release and copy the files of its `doc2kb` folder over the tool folder, then double-click `文档转知识库.pyw`. `doc2kb_web.log` and the incremental tasks are not touched; with the folder in the same place, desktop shortcuts and scheduled tasks keep working.
 
 - Kept: `doc2kb_web.log` (listed in `upgrade-keep.txt`). The incremental tasks are in `~/.config/doc2kb` and their watermarks in the output folders, so they are not touched.
 - Extra files: files in the tool folder that are neither on the keep list nor in the new release are listed first, not deleted, and stay with the previous version.

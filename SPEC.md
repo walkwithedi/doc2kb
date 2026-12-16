@@ -547,8 +547,8 @@ duplicate handling and reports:
 ### 6.1 Browser interface
 
 `doc2kb_web.py` serves `doc2kb.html`; the desktop launcher `文档转知识库.desktop` (its file name matches `Name[zh_CN]`, so it does not clash
-with other tools' launchers when sent to the desktop) and `doc2kb.sh` without
-arguments start it. Four tabs:
+with other tools' launchers when sent to the desktop), on Windows `文档转知识库.pyw` (run by pythonw, no
+console), and `doc2kb.sh` without arguments start it. Four tabs:
 
 1. **Folder batch**: choose the source folder -> optional date filter -> scan -> **confirm or untick
    the file list** -> output folder -> options -> run -> result
@@ -626,7 +626,7 @@ SHA-256 are in `TOOL_UPGRADE_VERSION`; it is never edited here.
   check and asks, `--yes` skips the question) and `--rollback`; `doc2kb.sh --upgrade` / `--rollback` pass
   them on.
 - Check: the chosen zip or folder must have the top folder `doc2kb`, a readable `VERSION`, and
-  `doc2kb_web.py`, `doc2kb_core.py`, `doc2kb.sh`, `doc2kb.html` and a launcher. Entries with `..`, an absolute
+  `doc2kb_web.py`, `doc2kb_core.py`, `doc2kb_inc.py`, `doc2kb.sh`, `doc2kb.html` and a launcher. Entries with `..`, an absolute
   path, a symbolic link or a device file, more than 5000 entries or more than 200 MB unpacked, and a folder
   above the tool folder that is not writable are refused with the reason, and nothing changes. The page
   shows current version → new version, the CHANGELOG sections between the two, the kept files and the extra
@@ -644,7 +644,9 @@ SHA-256 are in `TOOL_UPGRADE_VERSION`; it is never edited here.
 ### 6.2 Command-line mode
 
 Arguments mean command-line mode, with no dependency on a desktop. It must work in a scheduler's minimal
-environment without a display session.
+environment without a display session. The mode is implemented once, in `doc2kb_inc.py`, so Linux and
+Windows behave the same; `doc2kb.sh` with arguments starts it with every argument unchanged, and the browser
+interface's incremental tasks run it the same way.
 
 **Option names**: input methods and copying from web pages can turn two hyphens into a dash (—). They
 look alike but are different characters, and parsing fails with an unclear "unknown option: —days".
@@ -873,6 +875,14 @@ missing, what to install, or which alternative to use) instead of failing halfwa
 23b. Browser interface: requests without the token or with another Host or Origin are refused; the
      service listens on 127.0.0.1 only and exits after the last page closes, never during a run;
      `doc2kb.sh` without arguments starts it
+23c. **Windows** (10 / 11, Python 3.8 or later, standard library only): the same files. The incremental
+     mode is `doc2kb_inc.py` (what `doc2kb.sh` runs with arguments, with the same options, messages, output
+     files and exit codes), fit for the Task Scheduler; the file system change time is the creation time
+     there. The browser interface takes paths with `\` and drive roots, opens the output folder in Explorer,
+     shows messages without a console in a message box, keeps the tasks in `<user folder>\.config\doc2kb`,
+     and cancels a run with CTRL_BREAK to its process group (taken as an interrupt, so temporary folders
+     are removed), then ends the process tree. Upgrade in place is not offered: the page, `--upgrade` and
+     `--rollback` say to unpack the new release over the folder. PDF needs poppler's commands on PATH
 24. Large batches (dozens of documents, several folder levels, many identical names) are handled correctly;
     outputs with the same name do not overwrite each other
 

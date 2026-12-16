@@ -2,6 +2,15 @@
 
 Releases follow VERSION; merging a version change to main publishes v<version> (.github/workflows/release.yml).
 
+## 2.8.0
+
+- Windows 10 / 11 with Python 3.8 or later, standard library only, from the same folder. SPEC 8.4 item 23c.
+- The incremental command-line mode is now `doc2kb_inc.py`, the same on Linux and Windows: options (short, long and dash forms), messages in both languages, watermark, done and retry lists, volumes, output names, the `_watch.log` lines and exit codes are those of the earlier `doc2kb.sh`. `doc2kb.sh` with arguments only starts it with every argument unchanged, so crontab lines keep working; the browser interface's incremental tasks run it directly. The help shows a Task Scheduler (`schtasks`) example beside the crontab one.
+- `文档转知识库.pyw`: the Windows double-click entry of the browser interface, run by pythonw without a console.
+- The browser interface on Windows: paths with `\` and the drive roots in the folder browser, "Open output folder" in Explorer, messages without a console in a message box, the language from the Windows display language when no locale variable is set, and Cancel through CTRL_BREAK to the run's process group, then the whole process tree. The converter and `doc2kb_inc.py` take CTRL_BREAK as an interrupt, so their temporary folders are removed.
+- Upgrade in place is not offered on Windows: the page's Upgrade panel, `--upgrade` and `--rollback` explain how to unpack the new release over the folder. A release must now also carry `doc2kb_inc.py`; the release zip adds it and `文档转知识库.pyw`.
+- CI runs the unit tests on Windows (Python 3.8) as well; `tests/test_inc.py` covers `doc2kb_inc.py` run directly, `tests/test_windows.py` the Windows branches.
+
 ## 2.7.0
 
 - Attachments are converted, not only listed. Objects embedded in docx (also legacy workbooks and documents and OLE packages, which earlier left a "could not be opened" note), pptx (after their slide), xlsx (after their sheet), doc (the `ObjectPool` storages) and ppt (after the slide that refers to them), mail attachments (a zip archive's documents, an attached mail as one attachment instead of merged into the body) and files attached to a PDF (through `pdfdetach`) go through the same parsers as files of their own, by their real type. SPEC 3.5.
