@@ -9,6 +9,7 @@ Releases follow VERSION; merging a version change to main publishes v<version> (
 - `文档转知识库.pyw`: the Windows double-click entry of the browser interface, run by pythonw without a console.
 - The browser interface on Windows: paths with `\` and the drive roots in the folder browser, "Open output folder" in Explorer, messages without a console in a message box, the language from the Windows display language when no locale variable is set, and Cancel through CTRL_BREAK to the run's process group, then the whole process tree. The converter and `doc2kb_inc.py` take CTRL_BREAK as an interrupt, so their temporary folders are removed.
 - Upgrade in place is not offered on Windows: the page's Upgrade panel, `--upgrade` and `--rollback` explain how to unpack the new release over the folder. A release must now also carry `doc2kb_inc.py`; the release zip adds it and `文档转知识库.pyw`.
+- doc2kb.html opened as a file (double-clicked instead of started by the tool) says so and names the launcher for Windows and Linux, instead of a loading error.
 - CI runs the unit tests on Windows (Python 3.8) as well; `tests/test_inc.py` covers `doc2kb_inc.py` run directly, `tests/test_windows.py` the Windows branches.
 
 ## 2.7.0
