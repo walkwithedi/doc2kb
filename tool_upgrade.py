@@ -8,9 +8,19 @@
 升级在原位置替换工具目录的内容，路径不变，桌面链接、菜单项与目录里保留的设置不受影响：
   1. 解压 zip（或复制解压好的目录）到工具目录旁的临时目录「.<目录名>.升级中」；
   2. 按保留清单 upgrade-keep.txt（一行一个相对路径，可为空，# 开头为注释）把文件从旧目录复制进来；
+     写成「move: 相对路径」的条目改为搬过来（同一文件系统内改名，不复制，旧目录里随之没有），用于很大的
+     数据目录；退回上一版时同样把它搬回换上的版本。
   3. 保留可执行权限（去掉 setuid 等特殊位），根目录的 .desktop 设为可执行；
   4. 旧目录改名为「.<目录名>.上一版」（原有的上一版在成功后删除，只留一份），新目录改名为原目录名。
 任一步失败都恢复原样并删除临时目录。退回上一版把「上一版」与当前目录对调。
+
+Windows 上运行中的程序、打开的日志和自带的 Python 不能改名，替换放到工具退出之后：apply()、rollback()
+只做检查与解压，随后 restart()（或命令行的 cli()）启动一个独立进程，它在系统临时目录里运行（工具自带
+Python 时先复制一份），等工具退出再逐项搬移目录里的内容（不改工具目录本身的名字，资源管理器开着这个
+目录也能换），失败时搬回原样，最后按需重新启动工具。结果写进工具目录的 tool_upgrade.log，网页服务重新
+启动后由 WebJob 的状态给出失败原因。
+
+以「win-」开头的顶层目录是随 Windows 包附带的运行环境（如 win-python）：新版没带同名目录时沿用现有的。
 
 检查（inspect）拒绝：顶层目录名与工具目录名不一致；读不出版本；缺主程序或双击入口；条目带 ..、
 绝对路径、符号链接、设备文件；超过 MAX_ENTRIES 个条目或解压后超过 MAX_TOTAL 字节；工具目录的
@@ -28,6 +38,7 @@
 """
 
 import argparse
+import ctypes
 import json
 import logging
 import os
@@ -42,7 +53,8 @@ import time
 import uuid
 import zipfile
 
-MODULE_VERSION = '1.1'
+MODULE_VERSION = '1.3'
+MOVE_PREFIX = 'move:'
 LOG_FORMAT = '%(asctime)s [%(levelname)s] %(name)s.%(funcName)s:%(lineno)d - %(message)s'
 log = logging.getLogger('tool_upgrade')
 
@@ -52,12 +64,20 @@ PREVIOUS = '.%s.上一版'
 PREVIOUS_OLD = '.%s.上一版.待删除'
 SWAPPING = '.%s.退回中'
 MAX_ENTRIES = 5000
-MAX_TOTAL = 200 * 1024 * 1024        # 解压后合计最多多少字节
+MAX_TOTAL = 400 * 1024 * 1024        # 解压后合计最多多少字节
 MAX_UPLOAD = 100 * 1024 * 1024       # 网页上传的 zip 最多多少字节
 MAX_NOTE_CHARS = 4000
 MAX_LISTED = 200                     # 保留与多出来的文件最多列出多少个
 SKIP_EXTRA = {'__pycache__'}
 RESUME_ENV = 'TOOL_UPGRADE_RESUME'
+RESULT_ENV = 'TOOL_UPGRADE_RESULT'   # 退出后替换的结果，交给重新启动的工具
+IS_WIN = os.name == 'nt'
+DEFERRED = IS_WIN                    # 替换放到工具退出之后（见文件开头）
+RUNTIME_PREFIX = 'win-'              # 随 Windows 包附带的运行环境目录
+FINISH_LOG = 'tool_upgrade.log'
+WORK_PREFIX = 'tool-upgrade-run-'
+EXIT_WAIT = 90                       # 等工具退出最多多少秒
+RENAME_WAIT = 20                     # 文件仍被占用时最多重试多少秒
 CHUNK = 1024 * 1024
 
 README_ENTRY = re.compile(r'^- v(\d+(?:\.\d+)*)（(\d{4}-\d{2}-\d{2})）[：:]?\s*(.*)$')
@@ -107,6 +127,12 @@ TEXT = {
         'stage_rollback': '正在退回上一版……',
         'done_upgrade': '已升级到 {new}，上一版留在 {prev}。',
         'done_rollback': '已退回 {new}，换下来的 {old} 留作上一版。',
+        'ready_upgrade': '新版 {new} 已检查并解压好，工具退出后完成替换。',
+        'ready_rollback': '准备退回 {new}，工具退出后完成替换。',
+        'cli_deferred': '本命令结束后几秒内完成，结果写在工具目录的 {log}。',
+        'still_running': '等了 {n} 秒，工具仍没有退出',
+        'in_use': '「{name}」正被其他程序占用（{why}）',
+        'half_restored': '恢复原样时出错，请从「{prev}」把文件拷回工具目录，或重新解压',
         'restarting': '正在用新版重新启动……',
         'reopen': '请重新打开本工具。',
         'fail_upgrade': '升级失败：{why}。工具目录已恢复原样，请处理后重试',
@@ -166,6 +192,12 @@ TEXT = {
         'stage_rollback': 'Rolling back…',
         'done_upgrade': 'Upgraded to {new}; the previous version is kept in {prev}.',
         'done_rollback': 'Rolled back to {new}; {old} is kept as the previous version.',
+        'ready_upgrade': 'The new version {new} is checked and unpacked; it is put in place once the tool has quit.',
+        'ready_rollback': 'Ready to roll back to {new}; it is put in place once the tool has quit.',
+        'cli_deferred': 'This finishes a few seconds after this command ends; the result is in {log} in the tool folder.',
+        'still_running': 'the tool was still running after {n} seconds',
+        'in_use': '"{name}" is in use by another program ({why})',
+        'half_restored': 'restoring failed; copy the files back from "{prev}" or unpack the release again',
         'restarting': 'Restarting on the new version…',
         'reopen': 'Open the tool again.',
         'fail_upgrade': 'Upgrade failed: {why}. The tool folder is as it was; fix this and try again',
@@ -494,8 +526,8 @@ class DirSource:
 
 
 def inside(base, path):
-    base = os.path.realpath(base)
-    path = os.path.realpath(path)
+    base = os.path.normcase(os.path.realpath(base))
+    path = os.path.normcase(os.path.realpath(path))
     return path == base or path.startswith(base.rstrip(os.sep) + os.sep)
 
 
@@ -531,10 +563,23 @@ def read_keep(path):
     return out
 
 
+def split_move(s):
+    """(相对路径, 是否搬走)：「move: 路径」为搬走的条目。"""
+    s = s.strip()
+    if s.lower().startswith(MOVE_PREFIX):
+        return s[len(MOVE_PREFIX):].strip(), True
+    return s, False
+
+
+def moved_keep(items):
+    """保留清单里搬走的条目（规范化后的相对路径集合）。"""
+    return {norm_keep([s])[0] for s in items if split_move(s)[1]}
+
+
 def norm_keep(items):
     out = []
     for s in items:
-        parts = safe_parts(s.strip().replace(os.sep, '/'))
+        parts = safe_parts(split_move(s)[0].replace(os.sep, '/'))
         if parts is None:
             raise UpgradeError('keep_bad', name=s)
         rel = '/'.join(parts)
@@ -598,6 +643,7 @@ def inspect(tool_dir, source, main=(), lang=None, extra_keep=()):
         if src is not None:
             src.close()
     rep.pop('_keep', None)
+    rep.pop('_move', None)
     rep['ok'] = not rep['errors']
     return rep
 
@@ -643,7 +689,19 @@ def _inspect(tool_dir, source, main, lang, extra_keep, rep):
         if new_keep is not None:
             keep = norm_keep(keep + [s.strip() for s in new_keep.splitlines()
                                      if s.strip() and not s.strip().startswith('#')])
+        raw = read_keep(os.path.join(tool_dir, KEEP_FILE)) + list(extra_keep)
+        if new_keep is not None:
+            raw += [s.strip() for s in new_keep.splitlines() if s.strip() and not s.strip().startswith('#')]
+        # 新版没带 Windows 运行环境时沿用现有的，否则自带 Python 的包升级后无法启动
+        for n in sorted(os.listdir(tool_dir)):
+            if (n.startswith(RUNTIME_PREFIX) and os.path.isdir(os.path.join(tool_dir, n)) and n not in keep
+                    and not any(r.startswith(n + '/') for r in src.files)):
+                log.info('keep bundled runtime %s', n)
+                keep.append(n)
+        if DEFERRED and FINISH_LOG not in keep:
+            keep.append(FINISH_LOG)
         rep['_keep'] = keep
+        rep['_move'] = moved_keep(raw)
         tree = list_tree(tool_dir)
         kept = [r for r in tree if under_any(r, keep)]
         rep['keep'] = kept[:MAX_LISTED]
@@ -670,8 +728,37 @@ def _rmtree(path):
         os.unlink(path)
 
 
-def _copy_keep(old, new, keep):
+def _move_keep(old, new, rels, done):
+    """把 rels 从 old 改名搬到 new（同一文件系统，不复制）；搬好的记进 done 以便失败时搬回。"""
+    for rel in rels:
+        src = os.path.join(old, *rel.split('/'))
+        if not os.path.lexists(src) or not inside(old, os.path.dirname(src)):
+            continue
+        dst = os.path.join(new, *rel.split('/'))
+        if not inside(new, os.path.dirname(dst)):
+            raise UpgradeError('keep_bad', name=rel)
+        if os.path.lexists(dst):
+            _rmtree(dst)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        os.rename(src, dst)
+        done.append((dst, src))
+        log.info('moved %s', rel)
+
+
+def _move_back(done):
+    for dst, src in reversed(done):
+        try:
+            os.makedirs(os.path.dirname(src), exist_ok=True)
+            os.rename(dst, src)
+        except OSError as e:
+            log.error('cannot move %s back: %s', src, e)
+    del done[:]
+
+
+def _copy_keep(old, new, keep, move=()):
     for rel in keep:
+        if rel in move:
+            continue
         src = os.path.join(old, *rel.split('/'))
         if not os.path.lexists(src):
             continue
@@ -740,6 +827,7 @@ def apply(tool_dir, source, main=(), lang=None, extra_keep=(), progress=None):
         src.close()
         raise UpgradeError('refused', why='；'.join(rep['errors']) if lang == 'zh' else '; '.join(rep['errors']))
     moved_old = moved_prev = False
+    moved = []
     try:
         for p in (staging, prev_old):
             if os.path.lexists(p):
@@ -747,8 +835,18 @@ def apply(tool_dir, source, main=(), lang=None, extra_keep=(), progress=None):
         os.mkdir(staging, 0o755)
         stage('stage_unpack')
         src.extract(staging)
+        if DEFERRED:
+            _PENDING[tool_dir] = {'action': 'upgrade', 'tool_dir': tool_dir, 'keep': rep['_keep'],
+                                  'move': sorted(rep['_move']), 'new': rep['new'], 'old': rep['current'],
+                                  'lang': lang}
+            log.info('upgrade %s %s -> %s prepared in %s', name, rep['current'], rep['new'], staging)
+            rep.pop('_keep')
+            rep.pop('_move')
+            rep['previous'] = previous
+            rep['message'] = text(lang, 'ready_upgrade', new=rep['new'])
+            return rep
         stage('stage_keep')
-        _copy_keep(tool_dir, staging, rep['_keep'])
+        _copy_keep(tool_dir, staging, rep['_keep'], rep['_move'])
         for n in os.listdir(staging):
             p = os.path.join(staging, n)
             if n.endswith('.desktop') and os.path.isfile(p) and not os.path.islink(p):
@@ -758,6 +856,8 @@ def apply(tool_dir, source, main=(), lang=None, extra_keep=(), progress=None):
         if os.path.lexists(previous):
             _fail_rename(previous, prev_old)
             moved_prev = True
+        # 搬走的条目最后搬：之前任一步失败都不用搬回
+        _move_keep(tool_dir, staging, sorted(rep['_move']), moved)
         _fail_rename(tool_dir, previous)
         moved_old = True
         _fail_rename(staging, tool_dir)
@@ -766,6 +866,7 @@ def apply(tool_dir, source, main=(), lang=None, extra_keep=(), progress=None):
         try:
             if moved_old and not os.path.lexists(tool_dir):
                 os.rename(previous, tool_dir)
+            _move_back(moved)
             if moved_prev and not os.path.lexists(previous):
                 os.rename(prev_old, previous)
         except OSError as e2:
@@ -781,6 +882,7 @@ def apply(tool_dir, source, main=(), lang=None, extra_keep=(), progress=None):
     _gio_trust(previous, tool_dir)
     log.info('upgraded %s %s -> %s', name, rep['current'], rep['new'])
     rep.pop('_keep', None)
+    rep.pop('_move', None)
     rep['previous'] = previous
     rep['message'] = text(lang, 'done_upgrade', new=rep['new'], prev=previous)
     return rep
@@ -821,14 +923,26 @@ def rollback(tool_dir, lang=None, progress=None):
         raise UpgradeError('fail_rollback', why=text(lang, 'parent_ro', path=parent))
     if os.path.lexists(swapping):
         _rmtree(swapping)
-    step = 0
     try:
+        move = sorted(moved_keep(read_keep(os.path.join(tool_dir, KEEP_FILE))))
+    except UpgradeError as e:
+        raise UpgradeError('fail_rollback', why=e.message(lang))
+    if DEFERRED:
+        _PENDING[tool_dir] = {'action': 'rollback', 'tool_dir': tool_dir, 'keep': [], 'move': move,
+                              'new': info['previous'], 'old': info['current'], 'lang': lang}
+        log.info('rollback %s %s -> %s prepared', name, info['current'], info['previous'])
+        info['message'] = text(lang, 'ready_rollback', new=info['previous'])
+        return info
+    step = 0
+    moved = []
+    try:
+        _move_keep(tool_dir, previous, move, moved)     # 搬走的数据跟着换上的版本走
         _fail_rename(tool_dir, swapping)
         step = 1
         _fail_rename(previous, tool_dir)
         step = 2
         _fail_rename(swapping, previous)
-    except OSError as e:
+    except (OSError, UpgradeError) as e:
         log.error('rollback failed at step %d: %s', step, e)
         try:
             if step == 2:
@@ -838,7 +952,9 @@ def rollback(tool_dir, lang=None, progress=None):
                 os.rename(swapping, tool_dir)
         except OSError as e2:
             log.error('restore failed: %s', e2)
-        raise UpgradeError('fail_rollback', why=e.strerror or str(e))
+        _move_back(moved)
+        why = e.message(lang) if isinstance(e, UpgradeError) else (e.strerror or str(e))
+        raise UpgradeError('fail_rollback', why=why)
     _gio_trust(previous, tool_dir)
     log.info('rolled back %s %s -> %s', name, info['current'], info['previous'])
     out = rollback_info(tool_dir)
@@ -846,10 +962,235 @@ def rollback(tool_dir, lang=None, progress=None):
     return out
 
 
+# ---------------------------------------------------------------- 工具退出后替换（Windows）
+
+_PENDING = {}       # 工具目录 -> 检查并解压好、等工具退出后执行的替换
+
+
+def _wait_exit(pid, seconds):
+    """等进程 pid 结束，最多 seconds 秒；已结束返回 True。"""
+    if IS_WIN:
+        k32 = ctypes.WinDLL('kernel32', use_last_error=True)
+        k32.OpenProcess.restype = ctypes.c_void_p
+        k32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+        k32.WaitForSingleObject.restype = ctypes.c_uint32
+        k32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        k32.CloseHandle.argtypes = [ctypes.c_void_p]
+        handle = k32.OpenProcess(0x00100000, 0, pid)        # SYNCHRONIZE
+        if not handle:
+            return True
+        try:
+            return k32.WaitForSingleObject(handle, int(seconds * 1000)) == 0
+        finally:
+            k32.CloseHandle(handle)
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def _rename_retry(src, dst, end):
+    """改名；被占用时重试到 end 为止，仍不行抛 UpgradeError。"""
+    while True:
+        try:
+            _fail_rename(src, dst)
+            log.debug('renamed %s -> %s', src, dst)
+            return
+        except PermissionError as e:
+            if time.monotonic() >= end:
+                raise UpgradeError('in_use', name=os.path.basename(src), why=e.strerror or str(e))
+            log.debug('%s in use, retrying: %s', src, e)
+            time.sleep(0.3)
+
+
+def _move_all(src_dir, dst_dir, done, end):
+    """把 src_dir 里的各项逐个搬进 dst_dir，搬好的记进 done。"""
+    for n in sorted(os.listdir(src_dir)):
+        src, dst = os.path.join(src_dir, n), os.path.join(dst_dir, n)
+        _rename_retry(src, dst, end)
+        done.append((dst, src))
+
+
+def _undo_moves(done):
+    """按相反次序搬回；全部搬回返回 True。"""
+    ok = True
+    for dst, src in reversed(done):
+        try:
+            os.makedirs(os.path.dirname(src), exist_ok=True)
+            _rename_retry(dst, src, time.monotonic() + RENAME_WAIT)
+        except (OSError, UpgradeError) as e:
+            log.error('cannot move %s back: %s', src, e)
+            ok = False
+    del done[:]
+    return ok
+
+
+def finish(plan):
+    """执行准备好的替换，返回 {'ok', 'action', 'message'}。工具此时应已退出。"""
+    lang, tool_dir, action = plan['lang'], plan['tool_dir'], plan['action']
+    name, parent = os.path.basename(tool_dir), os.path.dirname(tool_dir)
+    staging = os.path.join(parent, STAGING % name)
+    previous = os.path.join(parent, PREVIOUS % name)
+    prev_old = os.path.join(parent, PREVIOUS_OLD % name)
+    done = []
+    log.info('%s %s %s -> %s', action, tool_dir, plan['old'], plan['new'])
+    try:
+        if plan.get('pid') and not _wait_exit(plan['pid'], EXIT_WAIT):
+            raise UpgradeError('still_running', n=EXIT_WAIT)
+        if os.path.lexists(prev_old):
+            _rmtree(prev_old)
+        if action == 'upgrade':
+            _copy_keep(tool_dir, staging, plan['keep'], plan['move'])
+            incoming = staging
+            if os.path.lexists(previous):
+                _rename_retry(previous, prev_old, time.monotonic() + RENAME_WAIT)
+                done.append((prev_old, previous))
+        else:
+            _rename_retry(previous, prev_old, time.monotonic() + RENAME_WAIT)
+            done.append((prev_old, previous))
+            incoming = prev_old
+        _move_keep(tool_dir, incoming, plan['move'], done)
+        os.mkdir(previous, 0o755)
+        end = time.monotonic() + RENAME_WAIT
+        _move_all(tool_dir, previous, done, end)
+        _move_all(incoming, tool_dir, done, end)
+    except Exception as e:      # 任何错误都要恢复原样，并把原因交给使用者
+        log.exception('%s failed', action)
+        # 上一版目录是新建的空目录时，搬回后先删掉它，才能把原来的上一版改回原名
+        first = done[:1] if done and done[0][0] == prev_old else []
+        rest = done[len(first):]
+        restored = _undo_moves(rest)
+        if first:
+            try:
+                if os.path.isdir(previous) and not os.listdir(previous):
+                    os.rmdir(previous)
+            except OSError as e2:
+                log.error('cannot remove %s: %s', previous, e2)
+            restored = _undo_moves(first) and restored
+        elif os.path.isdir(previous) and not os.listdir(previous):
+            os.rmdir(previous)
+        if os.path.lexists(staging):
+            shutil.rmtree(staging, ignore_errors=True)
+        why = e.message(lang) if isinstance(e, UpgradeError) else (getattr(e, 'strerror', None) or str(e))
+        if not restored:
+            return {'ok': False, 'action': action,
+                    'message': sentence(joined(lang, sentence(why, lang), text(lang, 'half_restored', prev=previous)), lang)}
+        key = 'fail_upgrade' if action == 'upgrade' else 'fail_rollback'
+        return {'ok': False, 'action': action, 'message': sentence(text(lang, key, why=why), lang)}
+    for p in (staging, prev_old):
+        if os.path.lexists(p):
+            shutil.rmtree(p, ignore_errors=True)
+    if action == 'upgrade':
+        message = text(lang, 'done_upgrade', new=plan['new'], prev=previous)
+    else:
+        message = text(lang, 'done_rollback', new=plan['new'], old=plan['old'])
+    log.info('%s done', action)
+    return {'ok': True, 'action': action, 'message': message}
+
+
+def _detached(cmd, cwd, env):
+    kw = ({'creationflags': 0x00000200 | 0x08000000} if IS_WIN      # 新进程组、不开命令行窗口
+          else {'start_new_session': True})
+    return subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL, **kw)
+
+
+def _clean_work():
+    """删掉以前几次替换留在系统临时目录里的副本（正在用的删不掉，跳过）。"""
+    base = tempfile.gettempdir()
+    for n in os.listdir(base):
+        if n.startswith(WORK_PREFIX):
+            shutil.rmtree(os.path.join(base, n), ignore_errors=True)
+
+
+def _spawn_finish(plan, relaunch=None):
+    """启动独立进程，等本进程退出后执行 plan；relaunch 为 {script, args, resume} 时接着启动工具。"""
+    tool_dir = plan['tool_dir']
+    _clean_work()
+    work = tempfile.mkdtemp(prefix=WORK_PREFIX)
+    script = os.path.join(work, 'tool_upgrade.py')
+    shutil.copy2(os.path.abspath(__file__), script)
+    exe = sys.executable
+    if inside(tool_dir, exe):
+        rel = os.path.relpath(os.path.realpath(exe), os.path.realpath(tool_dir))
+        top = rel.split(os.sep)[0]
+        shutil.copytree(os.path.join(tool_dir, top), os.path.join(work, top))
+        exe = os.path.join(work, rel)
+    plan = dict(plan, pid=os.getpid(), relaunch=relaunch, exe=sys.executable)
+    path = os.path.join(work, 'plan.json')
+    with open(path, 'w', encoding='utf-8') as f:
+        json.dump(plan, f, ensure_ascii=False)
+    try:
+        os.chmod(path, 0o600)       # 里面有本次网页服务的令牌
+    except OSError as e:
+        log.debug('chmod plan: %s', e)
+    log.info('finishing %s after exit, helper in %s', plan['action'], work)
+    _detached([exe, script, '--finish', path], work, dict(os.environ))
+
+
+def run_finish(path):
+    """独立进程的入口：执行替换、写日志、重新启动工具。"""
+    with open(path, encoding='utf-8') as f:
+        plan = json.load(f)
+    os.unlink(path)
+    tool_dir = plan['tool_dir']
+    tmp_log = os.path.join(os.path.dirname(os.path.abspath(path)), FINISH_LOG)
+    root = logging.getLogger()
+    handler = logging.FileHandler(tmp_log, encoding='utf-8')
+    handler.setFormatter(logging.Formatter(LOG_FORMAT))
+    root.addHandler(handler)
+    root.setLevel(logging.DEBUG)
+    log.info('tool_upgrade %s, Python %s, %s', MODULE_VERSION, sys.version.split()[0], sys.platform)
+    res = finish(plan)
+    log.info('result: %s', res['message'])
+    relaunch = plan.get('relaunch')
+    if relaunch and os.path.isfile(relaunch['script']):
+        env = dict(os.environ)
+        env[RESULT_ENV] = json.dumps(res)
+        if relaunch.get('resume') is not None:
+            env[RESUME_ENV] = json.dumps(relaunch['resume'])
+        exe = plan['exe'] if os.path.isfile(plan['exe']) else sys.executable
+        try:
+            _detached([exe, relaunch['script']] + list(relaunch['args']), os.path.dirname(relaunch['script']), env)
+            log.info('started %s', relaunch['script'])
+        except OSError as e:
+            log.error('cannot start %s: %s', relaunch['script'], e)
+    root.removeHandler(handler)
+    handler.close()
+    try:
+        with open(tmp_log, 'rb') as src, open(os.path.join(tool_dir, FINISH_LOG), 'ab') as dst:
+            shutil.copyfileobj(src, dst)
+    except OSError as e:
+        log.warning('cannot write %s: %s', FINISH_LOG, e)
+    return 0 if res['ok'] else 1
+
+
+def _take_result():
+    """取出退出后替换的结果；没有时返回 None。"""
+    raw = os.environ.pop(RESULT_ENV, None)
+    try:
+        data = json.loads(raw) if raw else None
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
 # ---------------------------------------------------------------- 重新启动
 
 def restart(script, args=(), resume=None):
-    """用新版重新执行 script（同一进程号）；resume 为字典时经环境变量交给新进程（如端口与令牌）。"""
+    """用新版重新执行 script（同一进程号）；resume 为字典时经环境变量交给新进程（如端口与令牌）。
+    Windows 上改为启动独立进程后返回，调用方随即退出，由独立进程完成替换并重新启动 script。"""
+    if DEFERRED:
+        script = os.path.abspath(script)
+        plan = _PENDING.pop(os.path.realpath(os.path.dirname(script)), None)
+        if plan is not None:
+            _spawn_finish(plan, {'script': script, 'args': list(args), 'resume': resume})
+            logging.shutdown()
+            return
     env = dict(os.environ)
     if resume is not None:
         env[RESUME_ENV] = json.dumps(resume)
@@ -912,6 +1253,9 @@ class WebJob:
         self.stage = ''
         self.message = ''
         self.restart = threading.Event()
+        res = _take_result()        # 退出后替换失败时，页面重新连上后看到原因
+        if res and not res.get('ok'):
+            self.state, self.message = 'failed', str(res.get('message') or '')
 
     @property
     def running(self):
@@ -1097,7 +1441,7 @@ def cli(tool_dir, main=(), upgrade=None, do_rollback=False, yes=False, lang=None
         except UpgradeError as e:
             print(sentence(e.message(lang), lang), file=err)
             return 1
-        print(joined(lang, res['message'], text(lang, 'reopen')), file=out)
+        _cli_done(tool_dir, res, lang, out)
         return 0
     rep = inspect(tool_dir, upgrade, main, lang, extra_keep)
     print_report(rep, lang, out)
@@ -1114,8 +1458,17 @@ def cli(tool_dir, main=(), upgrade=None, do_rollback=False, yes=False, lang=None
     except UpgradeError as e:
         print(sentence(e.message(lang), lang), file=err)
         return 1
-    print(joined(lang, res['message'], text(lang, 'reopen')), file=out)
+    _cli_done(tool_dir, res, lang, out)
     return 0
+
+
+def _cli_done(tool_dir, res, lang, out):
+    plan = _PENDING.pop(os.path.realpath(tool_dir), None)
+    if plan is None:
+        print(joined(lang, res['message'], text(lang, 'reopen')), file=out)
+        return
+    _spawn_finish(plan)
+    print(joined(lang, res['message'], text(lang, 'cli_deferred', log=FINISH_LOG)), file=out)
 
 
 def main(argv=None):
@@ -1135,6 +1488,8 @@ def main(argv=None):
     ap.add_argument('--log-level', default=os.environ.get('LOG_LEVEL', 'WARNING').upper(),
                     choices=['DEBUG', 'INFO', 'WARNING', 'ERROR'],
                     help='日志级别，默认 WARNING，可由环境变量 LOG_LEVEL 覆盖 / log level')
+    if argv is None and len(sys.argv) == 3 and sys.argv[1] == '--finish':
+        return run_finish(sys.argv[2])
     a = ap.parse_args(argv)
     logging.basicConfig(level=a.log_level, format=LOG_FORMAT, stream=sys.stderr)
     lang = a.lang or detect_lang()

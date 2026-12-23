@@ -6,3 +6,7 @@ dist/
 sensitive_terms.txt
 *.zip
 doc2kb_web.log
+tool_upgrade.log
+win-python/
+win-poppler/
+doc2kb_web.log.*

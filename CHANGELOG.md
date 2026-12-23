@@ -2,6 +2,13 @@
 
 Releases follow VERSION; merging a version change to main publishes v<version> (.github/workflows/release.yml).
 
+## 2.9.0
+
+- Upgrade and Roll back work on Windows, on the page and with `--upgrade` / `--rollback`. Files in use cannot be renamed there, so a separate process puts the new version in place after the service has quit, starts it again at the same address, and restores the folder when something fails; the steps are in `tool_upgrade.log`. Upgrade module 1.3; a release may be up to 400 MB unpacked. SPEC "Upgrade in place" and 8.4 item 23c.
+- `doc2kb-v<version>-windows.zip`: a release zip for Windows that brings Python and poppler, so nothing has to be installed and PDF works at once. `文档转知识库.bat` uses the Python in it first. `scripts/windows_bundle.py` builds it from pinned versions checked by SHA-256. Upgrading it with the plain zip keeps the Python and poppler that are there.
+- `doc2kb_web.log` always holds everything from DEBUG up, from the service and from the conversions it runs: versions, tools found, each document, external commands and full errors. File names and paths are in it, no document text. A log over 5 MB is set aside at the next start; three older ones are kept. `--log-level` sets what goes to stderr, as before.
+- "Save logs as zip" in the page's "⋯" menu saves the logs and a description of the environment.
+
 ## 2.8.1
 
 - `文档转知识库.bat`: the same entry for when .pyw files do not open with Python; it finds Python 3.8 or later through `py -3` or `python` and starts the interface with pythonw, or says how to install Python. The release zip carries it.

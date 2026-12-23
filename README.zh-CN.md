@@ -36,7 +36,8 @@
   - `montage`（ImageMagick）：仅「合并拼图」需要
   - 浏览器：仅网页界面需要
 - 必须用 bash 运行 `doc2kb.sh`，不能用 sh。
-- Windows 10 / 11：Python 3.8 及以上（官方安装包，带 pythonw.exe）。网页界面双击 `文档转知识库.pyw`（.pyw 没有关联到 Python、双击打不开时双击 `文档转知识库.bat`），命令行增量模式用 `python doc2kb_inc.py`，不需要 bash。处理 PDF 需要 poppler 的 Windows 版：下载解压后把其中的 `bin` 文件夹加进 PATH 环境变量（在命令提示符里运行 `pdftotext -v` 能看到版本即可）；没有时 PDF 照常列为跳过并给出提示。
+- Windows 10 / 11 免安装：`doc2kb-<版本>-windows.zip` 自带 Python 和 poppler（64 位），解压后双击 `文档转知识库.bat`；须先解压，不能在压缩包里直接双击。
+- Windows 10 / 11 用普通 zip：Python 3.8 及以上（官方安装包，带 pythonw.exe）。网页界面双击 `文档转知识库.pyw`（.pyw 没有关联到 Python、双击打不开时双击 `文档转知识库.bat`），命令行增量模式用 `python doc2kb_inc.py`，不需要 bash。处理 PDF 需要 poppler 的 Windows 版：下载解压后把其中的 `bin` 文件夹加进 PATH 环境变量（在命令提示符里运行 `pdftotext -v` 能看到版本即可）；没有时 PDF 照常列为跳过并给出提示。
 
 从 [Releases](../../releases) 下载 `doc2kb-<版本>.zip`，或克隆本仓库。
 
@@ -152,9 +153,9 @@ python3 doc2kb_dedup.py 输出目录/文档_20261007_增量.md
 
 命令行：`python3 doc2kb_web.py --upgrade doc2kb-vX.Y.Z.zip` 或 `./doc2kb.sh --upgrade doc2kb-vX.Y.Z.zip`，显示同样的检查结果后询问（加 `--yes` 不询问）。
 
-Windows 上不支持原地升级（页面的「升级」与 `--upgrade`、`--rollback` 只给出下面的说明）：先关掉网页界面，把新版 zip 解压，用其中 `doc2kb` 目录里的文件覆盖工具目录，再双击 `文档转知识库.pyw`。`doc2kb_web.log` 与增量任务设置不受影响，目录位置不变时桌面快捷方式与任务计划照常可用。
+Windows 上做法相同：替换在服务退出后由独立进程完成，随后自动重新启动，过程写进 `tool_upgrade.log`；有文件被其他程序占用时恢复原样，并写明是哪个文件。命令行的 `--upgrade`、`--rollback` 在命令结束后几秒内完成。用普通 zip 升级 `-windows` 包时，沿用原有的 Python 和 poppler。从 2.8 及更早版本升级的第一次需手动：先关掉网页界面，再把新版解压覆盖到工具目录。
 
-- 会保留的文件：`upgrade-keep.txt` 列出的 `doc2kb_web.log`。增量任务存在 `~/.config/doc2kb`，水位线在输出目录里，升级不碰它们。
+- 会保留的文件：`upgrade-keep.txt` 列出的 `doc2kb_web.log` 及其旧日志。增量任务存在 `~/.config/doc2kb`，水位线在输出目录里，升级不碰它们。
 - 多出来的文件：工具目录里既不在保留清单、也不属于新版的文件，升级前列出来，不删除，随旧目录留在上一版里。
 - 上一版：旧目录改名为同一文件夹里的隐藏目录 `.doc2kb.上一版`，只保留一份。「退回上一版」（页面或 `--rollback`）把它与当前版本对调，再执行一次即回到退回前的版本。
 - 以下情况不升级，并写明原因，工具目录保持不变：所选的不是 doc2kb 发行包（顶层目录名不是 `doc2kb`）、读不出版本、缺少程序或入口、包里有 `..`、绝对路径、符号链接或设备文件、解压后超过 200 MB 或 5000 个条目、工具目录的上一级文件夹不可写。升级中途出错时恢复原样。页面上传的 zip 只写到系统临时目录，用完删除；选目录时由页面打包成 zip 再上传。

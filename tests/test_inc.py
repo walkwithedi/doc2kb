@@ -110,13 +110,6 @@ class IncTest(unittest.TestCase):
         self.assertEqual(inc.source_tag(os.path.join(self.d, "My (old) 文档【A】")), "My_old_文档_A_")
         self.assertEqual(inc.source_tag(os.path.join(self.d, "()")), "")
 
-    def test_upgrade_refused_on_windows(self):
-        err = io.StringIO()
-        with mock.patch.object(inc, "IS_WIN", True), mock.patch.object(sys, "stderr", err), \
-                mock.patch.dict(os.environ, {"DOC2KB_LANG": "zh"}):
-            self.assertEqual(inc.main(["--upgrade", "x.zip"]), 1)
-        self.assertIn("Windows 上不支持原地升级", err.getvalue())
-
 
 if __name__ == "__main__":
     unittest.main()

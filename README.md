@@ -36,7 +36,8 @@ Supports `.docx` `.xlsx` `.xlsm` `.pptx` `.pdf` `.eml`, the legacy `.doc` `.xls`
   - a web browser: the browser interface only
   - `montage` (ImageMagick): contact sheets only
 - Run `doc2kb.sh` with bash, not sh.
-- Windows 10 / 11: Python 3.8 or later (the official installer, with pythonw.exe). Double-click `文档转知识库.pyw` (or `文档转知识库.bat` when .pyw files do not open with Python) for the browser interface and run `python doc2kb_inc.py` for the incremental mode; bash is not needed. PDF needs the Windows build of poppler: unpack it and add its `bin` folder to the PATH environment variable (`pdftotext -v` in a command prompt shows the version); without it PDFs are skipped with a note as before.
+- Windows 10 / 11, nothing to install: `doc2kb-<version>-windows.zip` brings Python and poppler (64-bit). Unpack it and double-click `文档转知识库.bat`; unpack first, it does not run from inside the zip.
+- Windows 10 / 11 with the plain zip: Python 3.8 or later (the official installer, with pythonw.exe). Double-click `文档转知识库.pyw` (or `文档转知识库.bat` when .pyw files do not open with Python) for the browser interface and run `python doc2kb_inc.py` for the incremental mode; bash is not needed. PDF needs the Windows build of poppler: unpack it and add its `bin` folder to the PATH environment variable (`pdftotext -v` in a command prompt shows the version); without it PDFs are skipped with a note as before.
 
 Get it from [Releases](../../releases) (`doc2kb-<version>.zip`) or clone this repository.
 
@@ -153,9 +154,9 @@ Unpack the first release into a folder of your choice that you will keep and sen
 
 On the command line: `python3 doc2kb_web.py --upgrade doc2kb-vX.Y.Z.zip` or `./doc2kb.sh --upgrade doc2kb-vX.Y.Z.zip` shows the same check and asks (`--yes` skips the question).
 
-Upgrade in place is not available on Windows (the page's Upgrade, `--upgrade` and `--rollback` only explain this): close the browser interface, unpack the new release and copy the files of its `doc2kb` folder over the tool folder, then double-click `文档转知识库.pyw`. `doc2kb_web.log` and the incremental tasks are not touched; with the folder in the same place, desktop shortcuts and scheduled tasks keep working.
+On Windows it works the same way; the files are replaced after the service has quit, by a separate process that then starts it again, and the steps are written to `tool_upgrade.log`. If another program has a file open, the folder is restored and the message names the file. On the command line `--upgrade` and `--rollback` finish a few seconds after the command ends. Upgrading the `-windows` package with the plain zip keeps the Python and poppler that are there. From 2.8 or earlier the first upgrade on Windows is by hand: close the browser interface and unpack the new release over the folder.
 
-- Kept: `doc2kb_web.log` (listed in `upgrade-keep.txt`). The incremental tasks are in `~/.config/doc2kb` and their watermarks in the output folders, so they are not touched.
+- Kept: `doc2kb_web.log` and its older parts (listed in `upgrade-keep.txt`). The incremental tasks are in `~/.config/doc2kb` and their watermarks in the output folders, so they are not touched.
 - Extra files: files in the tool folder that are neither on the keep list nor in the new release are listed first, not deleted, and stay with the previous version.
 - Previous version: the old folder becomes the hidden `.doc2kb.上一版` next to it; only one is kept. Roll back to previous version (on the page, or `--rollback`) swaps the two; doing it again returns to the newer one.
 - Nothing changes, and the reason is shown, when the chosen item is not a doc2kb release (its top folder is not `doc2kb`), its version cannot be read, a program or the launcher is missing, an entry has `..`, an absolute path, a symbolic link or a device file, it unpacks to more than 200 MB or 5000 entries, or the folder above the tool folder is not writable. A failure part-way restores the folder as it was. The page writes an uploaded zip only to the system temporary folder and removes it afterwards; a chosen folder is zipped by the page first.

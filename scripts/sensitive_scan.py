@@ -23,6 +23,7 @@ Rules (a line can be allowed with the marker  sensitive-scan: ignore):
   identity     commit author and committer e-mails must be GitHub noreply or service addresses
 
 The maintainer's published feedback address (PUBLIC_ADDRESSES) passes; no other address does.
+A published text carried word for word (VERBATIM, a licence) passes while its SHA-256 matches.
 Placeholders pass: example.com / noreply addresses, user names such as user, me, alice, masked
 numbers (asterisks), the documentation IP ranges and values written as <...>, XXX or example.
 
@@ -42,6 +43,7 @@ Findings print as file:line: rule: matched text. With --redact, and always under
 Exit code 1 when anything is found.
 """
 import argparse
+import hashlib
 import ipaddress
 import logging
 import os
@@ -56,6 +58,9 @@ LOG_FORMAT = "%(asctime)s [%(levelname)s] %(name)s.%(funcName)s:%(lineno)d - %(m
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SELF = "scripts/sensitive_scan.py"
 MARK = "sensitive-scan: ignore"
+# Published texts carried word for word, by SHA-256: the rules pass their lines while the file is exactly that
+# text; one changed character and every line is checked again. Private terms are looked for in any case.
+VERBATIM = {"scripts/licenses/GPL-2.txt": "8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643"}
 TERMS_FILE = os.path.join("~", ".config", "doc2kb", "sensitive_terms.txt")
 SKIP_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic", ".heif", ".zip", ".pdf", ".ico",
             ".docx", ".xlsx", ".pptx"}
@@ -219,10 +224,25 @@ class Finding:
         return f"{loc}: {self.label}: {self.text}"
 
 
+def verbatim_lines():
+    """{path: its lines} of the VERBATIM files whose content is unchanged."""
+    out = {}
+    for path, sha in VERBATIM.items():
+        try:
+            with open(os.path.join(ROOT, path), "rb") as fh:
+                data = fh.read()
+        except OSError:
+            continue
+        if hashlib.sha256(data).hexdigest() == sha:
+            out[path] = set(data.decode("utf-8").split("\n"))
+    return out
+
+
 class Scanner:
     def __init__(self, terms=None):
         self.terms = load_terms() if terms is None else terms
         self.findings = []
+        self.verbatim = verbatim_lines()
 
     def add(self, *args, **kw):
         self.findings.append(Finding(*args, **kw))
@@ -233,7 +253,8 @@ class Scanner:
             m = rx.search(line)
             if m:
                 self.add(where, i, "private term", m.group(0), private=True)
-        if MARK in line or re.sub(r"@[0-9a-f]{7}$", "", where) == SELF:
+        path = re.sub(r"@[0-9a-f]{7}$", "", where)
+        if MARK in line or path == SELF or line in self.verbatim.get(path, ()):
             return
         for label, rx, allow in RULES:
             for m in rx.finditer(line):
