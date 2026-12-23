@@ -4171,6 +4171,30 @@ def _att_convert_zip(ctx, name, raw):
     return 'zip', name, md, 0
 
 
+PDF_ATT_MAX = 1000      # files saved from one PDF
+
+
+def pdf_att_names(path):
+    """[(number, name)] of the files attached to a PDF, from pdfdetach -list. The names are chosen by the
+    PDF's author: they are for display only, without folders and control characters."""
+    got = subprocess.run(['pdfdetach', '-list', '-enc', 'UTF-8', path], capture_output=True)
+    text = got.stdout.decode('utf-8', 'replace')
+    m = re.match(r'\s*(\d+) embedded file', text)
+    total = int(m.group(1)) if m else 0
+    names = {}
+    for m in re.finditer(r'^\s*(\d+):[ \t]*(.*)$', text, re.M):
+        names.setdefault(int(m.group(1)), m.group(2))
+    log.debug('pdfdetach -list %s: exit %d, %d files', fs_text(path), got.returncode, total)
+    if got.returncode or not m:
+        log.warning('attachments of %s not listed: exit %d, %s', fs_text(path), got.returncode,
+                    got.stderr.decode('utf-8', 'replace').strip()[:500])
+    out = []
+    for i in range(1, total + 1):
+        name = re.sub(r'[\x00-\x1f\x7f]', '', re.split(r'[/\\]', names.get(i, '').strip())[-1]).strip()
+        out.append((i, name if name.strip('.') else 'attachment-%d' % i))
+    return out
+
+
 def att_pdf(ctx, path, al):
     """Files attached to a PDF, through pdfdetach; returns the converted blocks."""
     try:
@@ -4181,13 +4205,7 @@ def att_pdf(ctx, path, al):
     if not has:
         return ''
     if not ctx.enabled:
-        names = []
-        if have('pdfdetach'):
-            out = subprocess.run(['pdfdetach', '-list', path], capture_output=True)
-            for ln in out.stdout.decode('utf-8', 'replace').splitlines():
-                m = re.match(r'\s*\d+:\s*(.+)$', ln)
-                if m:
-                    names.append(m.group(1).strip())
+        names = [n for _, n in pdf_att_names(path)] if have('pdfdetach') else []
         for n in names or [T('att_pdf_files')]:
             al.expand(n)
         return ''
@@ -4197,11 +4215,17 @@ def att_pdf(ctx, path, al):
         return T('emb_gap', T('att_pdf_files'), T('att_no_pdfdetach_short'))
     tmp = tempfile.mkdtemp(prefix='doc2kb-pdfatt-')
     try:
-        subprocess.run(['pdfdetach', '-saveall', '-o', tmp, path], capture_output=True)
         blocks = []
-        for fn in sorted(os.listdir(tmp)):
-            fp = os.path.join(tmp, fn)
+        files = pdf_att_names(path)
+        # One by one, by number, into a path of our own: -saveall and -savefile write to the name the PDF
+        # gives, which can lead outside the folder (their check does not hold in every poppler version)
+        for i, fn in sorted(files[:PDF_ATT_MAX], key=lambda x: (x[1], x[0])):
+            fp = os.path.join(tmp, 'att-%d' % i)
+            got = subprocess.run(['pdfdetach', '-save', str(i), '-o', fp, path], capture_output=True)
             if not os.path.isfile(fp):
+                log.warning('attachment %d of %s not saved: exit %d, %s', i, fs_text(path), got.returncode,
+                            got.stderr.decode('utf-8', 'replace').strip()[:500])
+                blocks.append(al.expand(fn))
                 continue
             size = os.path.getsize(fp)
             if size > ATT_MAX_BYTES:
@@ -4209,6 +4233,9 @@ def att_pdf(ctx, path, al):
                 continue
             with open(fp, 'rb') as f:
                 blocks.append(al.expand(fn, f.read()))
+            os.unlink(fp)
+        for _, fn in files[PDF_ATT_MAX:]:
+            blocks.append(al.expand(fn))
         return ''.join(blocks)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

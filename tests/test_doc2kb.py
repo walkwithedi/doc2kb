@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TESTS = os.path.dirname(os.path.abspath(__file__))
@@ -394,6 +395,33 @@ class AttachmentTest(Tmp):
         self.assertIn("(x.xlsx, nested more than 3 levels)", mail)
         # markers stay out of the index summaries
         self.assertNotIn("doc2kb:att", read(os.path.join(out, "_kb-index.md")))
+
+    @unittest.skipUnless(shutil.which("pdfdetach") and HAS_PDF, "needs poppler-utils")
+    def test_pdf_attachment_names_cannot_choose_the_path(self):
+        """Names with .. or an absolute path: the attachments are read, nothing is written outside."""
+        src, out = self.p("src"), self.p("out")
+        os.makedirs(src)
+        absolute = self.p("absolute.docx")
+        up = "doc2kb-outside-%d.docx" % os.getpid()
+        fx.pdf(os.path.join(src, "names.pdf"), ["PDF host text line"] * 5, files={
+            "../" + up: fx.docx_bytes(["Text one"]),
+            absolute.replace(os.sep, "/"): fx.docx_bytes(["Text two"]),
+            "..": fx.docx_bytes(["Text three"])})
+        run([sys.executable, CORE, "--batch", src, "-o", out, "--lang", "en"])
+        self.assertFalse(os.path.exists(os.path.join(tempfile.gettempdir(), up)))
+        self.assertFalse(os.path.exists(absolute))
+        text = read(os.path.join(out, "names.md"))
+        self.assertIn("Text one", text)
+        self.assertIn("Text two", text)
+        self.assertIn("**Inline attachment: %s**" % up, text)
+        self.assertIn("**Inline attachment: absolute.docx**", text)
+        self.assertIn("attachment-", text)
+
+    def test_pdf_attachment_list_parsing(self):
+        listing = b"3 embedded files\n1: ../../a.docx\n2: C:\\dir\\b\x07.txt\n3: ..\n"  # sensitive-scan: ignore
+        with mock.patch.object(core.subprocess, "run",
+                               lambda *a, **k: subprocess.CompletedProcess(a, 0, listing, b"")):
+            self.assertEqual(core.pdf_att_names("x.pdf"), [(1, "a.docx"), (2, "b.txt"), (3, "attachment-3")])
 
     def test_same_attachment_once_per_run(self):
         out, _ = self.convert()
