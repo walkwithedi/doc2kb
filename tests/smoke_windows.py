@@ -35,6 +35,12 @@ def read(*p):
         return f.read()
 
 
+def attached_pdf(path, outside):
+    """A PDF whose two attachments are named with .. and with an absolute path."""
+    fx.pdf(path, ["PDF host text line"] * 5, files={"../" + os.path.basename(outside): fx.docx_bytes(["Attached one"]),
+                                                    outside.replace(os.sep, "/"): fx.docx_bytes(["Attached two"])})
+
+
 def text_pdf(path, line):
     """A one-page PDF with one line of text ten times, enough to count as a text PDF."""
     body = "BT /F1 12 Tf 50 750 Td 14 TL " + " ".join("(%s) Tj T*" % line for _ in range(10)) + " ET"
@@ -79,6 +85,8 @@ def main():
     os.mkdir(src)
     fx.docx(os.path.join(src, "示例.docx"), english=True, intro="Riverside Clinic")
     text_pdf(os.path.join(src, "示例 文档.pdf"), "Project Atlas in a PDF")
+    outside = os.path.join(tempfile.gettempdir(), "doc2kb-outside.docx")
+    attached_pdf(os.path.join(src, "attached.pdf"), outside)
     env = dict(os.environ, PYTHONPATH=os.path.join(ROOT, "hook"), DOC2KB_LANG="en")
     subprocess.run(["cmd", "/c", os.path.join(TOOL, "文档转知识库.bat")], env=env, check=True, timeout=60)
     url = urllib.parse.urlsplit(wait("the .bat starts the interface", lambda: read(URL)))
@@ -105,6 +113,9 @@ def main():
     made = "".join(read(d, n) for d, _, names in os.walk(out) for n in names if n.endswith(".md"))
     assert "Riverside Clinic" in made and "Project Atlas in a PDF" in made, made[-2000:]
     print("OK docx and PDF converted")
+    assert "Attached one" in made and "Attached two" in made, made[-2000:]
+    assert not os.path.exists(outside), "an attachment was written outside the folder"
+    print("OK attachments read, nothing written outside")
     paths = json.loads(subprocess.run([os.path.join(TOOL, "win-python", "python.exe"), "-c",
                                        "import ctypes, json, ssl, sys; print(json.dumps(sys.path))"],
                                       stdout=subprocess.PIPE, check=True).stdout.decode("ascii"))

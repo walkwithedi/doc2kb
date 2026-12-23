@@ -2,6 +2,10 @@
 
 Releases follow VERSION; merging a version change to main publishes v<version> (.github/workflows/release.yml).
 
+## 2.9.1
+
+- Security: files attached to a PDF are saved one by one, by number, to a path doc2kb chooses. Before, `pdfdetach -saveall` wrote them under the names in the PDF, and a crafted name could lead outside the temporary folder and overwrite a file (CVE-2026-131842 and the earlier flaw fixed in poppler 24.03). This holds with every poppler version, the one in the Windows package included. Versions 2.7.0 to 2.9.0 are affected. The name is used for display only, without its folders; at most 1000 files are saved from one PDF, the rest are listed. SPEC 3.5.
+
 ## 2.9.0
 
 - Upgrade and Roll back work on Windows, on the page and with `--upgrade` / `--rollback`. Files in use cannot be renamed there, so a separate process puts the new version in place after the service has quit, starts it again at the same address, and restores the folder when something fails; the steps are in `tool_upgrade.log`. Upgrade module 1.3; a release may be up to 400 MB unpacked. SPEC "Upgrade in place" and 8.4 item 23c.

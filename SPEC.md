@@ -208,7 +208,7 @@ badly incomplete. Every attachment is converted with the same parsers as a file 
 | xlsx | OLE objects of each worksheet | after that sheet's table |
 | doc | the storages under `ObjectPool` | in the attachment section at the end |
 | ppt | the object storages of the document's object list (zlib-compressed or not) | after the slide that refers to them; others after the last slide |
-| PDF | files attached to the document (`pdfdetach`; without it a gap note) | in the attachment section at the end |
+| PDF | files attached to the document (`pdfdetach -list`, then `-save` one by one by number to a path of the tool's own, never `-saveall` or `-savefile`: the PDF chooses the names; at most 1000; without `pdfdetach` a gap note) | in the attachment section at the end |
 | mail | attachments, an attached mail as one attachment | in the attachment section, after the list |
 | zip attachment | its documents, one level down | inside the zip's own block |
 
