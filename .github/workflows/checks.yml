@@ -50,7 +50,10 @@ jobs:
       - name: Try the package
         env:
           PYTHONIOENCODING: utf-8
-        run: python tests/smoke_windows.py dist/doc2kb-test-windows.zip
+        # without the installed Pythons in the registry, so the package cannot lean on their files
+        run: |
+          Remove-Item -Recurse -ErrorAction SilentlyContinue HKLM:\SOFTWARE\Python, HKCU:\SOFTWARE\Python
+          python tests/smoke_windows.py dist/doc2kb-test-windows.zip
       - uses: actions/upload-artifact@v4
         with:
           name: doc2kb-windows

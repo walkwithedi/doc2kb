@@ -105,6 +105,11 @@ def main():
     made = "".join(read(d, n) for d, _, names in os.walk(out) for n in names if n.endswith(".md"))
     assert "Riverside Clinic" in made and "Project Atlas in a PDF" in made, made[-2000:]
     print("OK docx and PDF converted")
+    paths = json.loads(subprocess.run([os.path.join(TOOL, "win-python", "python.exe"), "-c",
+                                       "import ctypes, json, ssl, sys; print(json.dumps(sys.path))"],
+                                      stdout=subprocess.PIPE, check=True).stdout.decode("ascii"))
+    print(paths)
+    assert all(p == "" or p.startswith(ROOT) or os.path.realpath(p).startswith(ROOT) for p in paths), paths
     assert call("/api/logs").startswith(b"PK")
 
     marker = os.path.join(TOOL, "marker.txt")
