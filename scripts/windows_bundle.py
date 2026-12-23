@@ -28,7 +28,7 @@ PYTHON_SHA256 = "4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c
 POPPLER = "24.08.0"
 POPPLER_URL = ("https://github.com/oschwartz10612/poppler-windows/releases/download/v%s-0/Release-%s-0.zip"
                % (POPPLER, POPPLER))
-POPPLER_SHA256 = ""
+POPPLER_SHA256 = "58a6f9ae269756231d2f9aa6cba39d75fec6deacaf3c4a50683383b5f3d5a527"
 SKIP = ("Library/include/", "Library/lib/", "Library/share/man/", "Library/share/doc/", "Library/share/gtk-doc/")
 NOTICE = """poppler %(v)s, command-line programs for Windows
 
