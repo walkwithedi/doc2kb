@@ -11,7 +11,7 @@ command line; this program only collects the choices, reads the core's progress 
 the result.
 
 The same program runs on Windows (double-click 文档转知识库.pyw): the folder is opened in Explorer,
-messages without a console go to a message box, and upgrade in place is not offered.
+messages without a console go to a message box, and an upgrade is put in place after the service has quit.
 
 Usage:
     python3 doc2kb_web.py [--no-browser] [--lang en|zh] [--log-level LEVEL]
@@ -19,9 +19,11 @@ Usage:
 
 import argparse
 import hmac
+import io
 import json
 import logging
 import os
+import platform
 import re
 import secrets
 import shutil
@@ -32,6 +34,7 @@ import tempfile
 import threading
 import time
 import webbrowser
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
@@ -54,6 +57,7 @@ IS_WIN = os.name == 'nt'
 DEDUP = os.path.join(HERE, 'doc2kb_dedup.py')
 VERSION_FILE = os.path.join(HERE, 'VERSION')
 LOG_NAME = 'doc2kb_web.log'
+LOG_BYTES, LOG_BACKUPS = 5 * 1024 * 1024, 3
 UPGRADE_MAIN = ('doc2kb_web.py', 'doc2kb_core.py', 'doc2kb_inc.py', 'doc2kb.sh', 'doc2kb.html')   # a release must carry these
 RESTART_ARGS = []       # arguments for the restart on the new version after an upgrade
 PING_TIMEOUT = 600      # seconds without a heartbeat before a page counts as closed (fallback only)
@@ -106,11 +110,6 @@ MESSAGES = {
     'no_xdg_open': ('xdg-open not found; open the folder yourself: %s',
                     '未找到 xdg-open，请手动打开：%s'),
     'cannot_run': ('cannot start doc2kb_core.py: %s', '无法启动 doc2kb_core.py：%s'),
-    'upgrade_off': ('Upgrade in place is not available on Windows: unpack the new release and copy the files of '
-                    'its doc2kb folder over this folder (doc2kb_web.log and the incremental tasks are not touched), '
-                    'then double-click 文档转知识库.pyw again.',
-                    'Windows 上不支持原地升级：请把新版 zip 解压，用其中 doc2kb 目录里的文件覆盖本工具目录'
-                    '（doc2kb_web.log 与增量任务设置不受影响），再重新双击「文档转知识库.pyw」。'),
     'tell_page_missing': ('Page file %s not found. Unpack the whole doc2kb folder again.',
                           '找不到页面文件 %s，请重新解压完整的 doc2kb 目录。'),
     'tell_no_browser': ('Could not open a browser. Open this address in one: %s',
@@ -346,7 +345,8 @@ class Job:
     def _run_step(self, argv):
         log.info('%s step: %s', self.kind, log_safe(argv))
         # DOC2KB_PROGRESS: doc2kb.sh passes the converter's progress lines on as they come
-        env = dict(os.environ, PYTHONIOENCODING='utf-8', DOC2KB_LANG=LANG, DOC2KB_PROGRESS='1')
+        env = dict(os.environ, PYTHONIOENCODING='utf-8', DOC2KB_LANG=LANG, DOC2KB_PROGRESS='1',
+                   DOC2KB_LOG_FILE=log_file_path())
         try:
             # a session (on Windows a process group) of its own, so a cancel reaches doc2kb_inc.py
             # and the converter it starts
@@ -866,6 +866,55 @@ def log_file_path():
     return os.path.join(d, LOG_NAME)
 
 
+def environment():
+    """What the log and the log package say about this computer, for finding problems."""
+    tools = ', '.join('%s=%s' % (n, shutil.which(n)) for n in ('pdftotext', 'pdfimages', 'pdfinfo', 'pdfdetach', 'montage'))
+    return ['doc2kb %s' % read_version(), 'system: %s' % platform.platform(),
+            'Python %s (%s)' % (platform.python_version(), sys.executable), 'folder: %s' % HERE, tools]
+
+
+def start_file_log():
+    """doc2kb_web.log from DEBUG up. Rotated only here, at the start: the converter of a running task
+    appends to the same file, and an open file cannot be renamed on Windows."""
+    path = log_file_path()
+    try:
+        if os.path.getsize(path) > LOG_BYTES:
+            for i in range(LOG_BACKUPS - 1, 0, -1):
+                if os.path.exists('%s.%d' % (path, i)):
+                    os.replace('%s.%d' % (path, i), '%s.%d' % (path, i + 1))
+            os.replace(path, path + '.1')
+    except OSError as e:        # no log yet, or another doc2kb has it open: go on in the same file
+        log.debug('log not rotated: %s', e)
+    fh = logging.FileHandler(path, encoding='utf-8')
+    fh.setFormatter(logging.Formatter(LOG_FORMAT))
+    root = logging.getLogger()
+    for h in root.handlers:
+        if h.level == logging.NOTSET:
+            h.setLevel(root.level)
+    root.setLevel(logging.DEBUG)
+    root.addHandler(fh)
+    for line in environment():
+        log.info('%s', line)
+
+
+def pack_logs():
+    """The logs and a description of the environment as the bytes of a zip."""
+    path, buf = log_file_path(), io.BytesIO()
+    names = [path] + ['%s.%d' % (path, i + 1) for i in range(LOG_BACKUPS)]
+    names.append(os.path.join(HERE, 'tool_upgrade.log'))
+    with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as z:
+        z.writestr('environment.txt', '\n'.join(environment()) + '\n')
+        for p in names:
+            try:
+                with open(p, 'rb') as f:
+                    z.writestr(os.path.basename(p), f.read())
+            except FileNotFoundError:
+                continue
+            except OSError as e:
+                log.warning('cannot pack %s: %s', p, e)
+    return buf.getvalue()
+
+
 class WebState:
     def __init__(self, port, token):
         self.port = port
@@ -879,7 +928,7 @@ class WebState:
         self.quit = threading.Event()
         self.job = Job()
         self.upgrade = (tool_upgrade.WebJob(HERE, UPGRADE_MAIN, LANG, busy=lambda: self.job.running)
-                        if tool_upgrade and not IS_WIN else None)
+                        if tool_upgrade else None)
 
     def upgrading(self):
         return bool(self.upgrade and (self.upgrade.running or self.upgrade.restart.is_set()))
@@ -920,7 +969,7 @@ class WebState:
 def tell_user(msg):
     """Started from the launcher there is no terminal: show the message with zenity or notify-send,
     on Windows in a message box (in a thread of its own, so the service goes on)."""
-    log.warning('%s', msg)
+    log.warning('%s', msg.split('http://')[0])      # the address holds the token
     print(msg, flush=True)
     if sys.stdout.isatty():
         return
@@ -1042,6 +1091,14 @@ class Handler(BaseHTTPRequestHandler):
                              "connect-src 'self'; img-src 'self' data:")
             self.end_headers()
             self.wfile.write(body)
+        elif url.path == '/api/logs':
+            body = pack_logs()
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/zip')
+            self.send_header('Content-Length', str(len(body)))
+            self.send_header('Cache-Control', 'no-store')
+            self.end_headers()
+            self.wfile.write(body)
         elif url.path == '/api/upgrade':
             if not self.state.upgrade:
                 self.send_json(404, {'error': M('no_upgrade')})
@@ -1056,7 +1113,7 @@ class Handler(BaseHTTPRequestHandler):
                 'roots': roots(), 'core': os.path.isfile(CORE),
                 'tools': {'pdftotext': has_tool('pdftotext'), 'montage': has_tool('montage'),
                           'xdg-open': IS_WIN or has_tool('xdg-open')},     # can open the output folder
-                'sep': os.sep, 'upgrade_off': M('upgrade_off') if IS_WIN else '',
+                'sep': os.sep,
                 'job': self.state.job.snapshot(),
             })
         elif url.path == '/api/ls':
@@ -1227,9 +1284,7 @@ def serve(open_browser=True):
         tell_user(M('tell_page_missing', PAGE_FILE))
         return 1
     try:
-        fh = logging.FileHandler(log_file_path(), encoding='utf-8')
-        fh.setFormatter(logging.Formatter(LOG_FORMAT))
-        logging.getLogger().addHandler(fh)
+        start_file_log()
     except OSError as e:
         log.warning('no log file: %s', e)
     resume = tool_upgrade.resumed() if tool_upgrade else None
@@ -1305,9 +1360,6 @@ def main(argv=None):
     core.set_lang(LANG)
     RESTART_ARGS[:] = ['--log-level', args.log_level]
     if args.upgrade or args.rollback:
-        if IS_WIN:
-            print(M('upgrade_off'), file=sys.stderr)
-            return 1
         if not tool_upgrade:
             print(M('upgrade_missing'), file=sys.stderr)
             return 1

@@ -19,11 +19,23 @@ import doc2kb_web as web  # noqa: E402
 
 
 class PatchedTest(unittest.TestCase):
-    def test_no_upgrade_on_windows(self):
+    def test_upgrade_offered_on_windows(self):
         with mock.patch.object(web, "IS_WIN", True):
-            st = web.WebState(1, "t")
-            self.assertIsNone(st.upgrade)
-            self.assertEqual(web.main(["--rollback", "--yes"]), 1)
+            self.assertIsNotNone(web.WebState(1, "t").upgrade)
+
+    def test_bundled_poppler_first_on_path(self):
+        d = tempfile.mkdtemp()
+        try:
+            with mock.patch.dict(os.environ, {"PATH": "x"}):
+                web.core.use_bundled_tools(d)
+                self.assertEqual(os.environ["PATH"], "x")
+                bindir = os.path.join(d, "win-poppler", "Library", "bin")
+                os.makedirs(bindir)
+                for _ in range(2):
+                    web.core.use_bundled_tools(d)
+                    self.assertEqual(os.environ["PATH"], bindir + os.pathsep + "x")
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
 
     def test_language_without_locale_variables(self):
         env = {k: v for k, v in os.environ.items() if k not in ("DOC2KB_LANG", "LC_ALL", "LC_MESSAGES", "LANG")}
@@ -56,10 +68,9 @@ class RealWindowsTest(unittest.TestCase):
             st, d = srv.request("GET", "/api/status")
             self.assertEqual(st, 200, d)
             self.assertEqual(d["sep"], "\\")
-            self.assertIn("Upgrade in place is not available on Windows", d["upgrade_off"])
             self.assertTrue(d["tools"]["xdg-open"])
             self.assertTrue(all(r.endswith(":\\") for r in d["roots"][1:]), d["roots"])
-            self.assertEqual(srv.request("GET", "/api/upgrade")[0], 404)
+            self.assertEqual(srv.request("GET", "/api/upgrade")[0], 200)
         finally:
             srv.stop()
 

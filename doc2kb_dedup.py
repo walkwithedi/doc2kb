@@ -299,7 +299,7 @@ def main(argv=None):
                     type=str.upper, choices=['DEBUG', 'INFO', 'WARNING', 'ERROR'],
                     help='default: environment variable LOG_LEVEL, else INFO')
     args = ap.parse_args(argv)
-    logging.basicConfig(level=args.log_level, format=LOG_FORMAT, stream=sys.stderr)
+    core.setup_log(args.log_level)
 
     target = os.path.abspath(args.target)
     if not os.path.isfile(target):

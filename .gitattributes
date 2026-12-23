@@ -1,1 +1,2 @@
 *.bat text eol=crlf
+/scripts/licenses/GPL-2.txt -text

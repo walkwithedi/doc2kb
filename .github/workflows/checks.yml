@@ -30,8 +30,9 @@ jobs:
         run: shellcheck -S warning doc2kb.sh .githooks/* .claude/hooks/session-start.sh
   windows:
     # The same code on Windows (the oldest supported Python there): doc2kb_inc.py, the service with its
-    # Windows branches (path separator, drives, no upgrade in place, cancel through the process group).
-    # doc2kb.sh and the bash flows are skipped; PDF tests skip themselves without poppler.
+    # Windows branches (path separator, drives, cancel through the process group). doc2kb.sh and the bash
+    # flows are skipped; PDF tests skip themselves without poppler. Then the Windows package is built as for
+    # a release and tried out: the .bat, a docx and a PDF, upgrade and roll back. It is kept for 14 days.
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
@@ -40,6 +41,21 @@ jobs:
           python-version: "3.8"
       - name: Unit tests
         run: python -m unittest discover -s tests -v
+      - name: Windows package
+        if: always()
+        shell: bash
+        env:
+          PYTHONIOENCODING: utf-8
+        run: bash scripts/build_release.sh test
+      - name: Try the package
+        env:
+          PYTHONIOENCODING: utf-8
+        run: python tests/smoke_windows.py dist/doc2kb-test-windows.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: doc2kb-windows
+          path: dist/doc2kb-test-windows.zip
+          retention-days: 14
   web:
     # The browser page (layout and flows, Upgrade and Roll back) with Playwright and Chromium.
     runs-on: ubuntu-24.04

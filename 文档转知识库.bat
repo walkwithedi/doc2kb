@@ -1,17 +1,23 @@
 @echo off
 rem doc2kb: double-click entry of the browser interface on Windows, for when .pyw files
-rem do not open with Python. Finds Python 3.8 or later (py launcher, then python on PATH),
+rem do not open with Python. Uses the Python of the Windows package (win-python) when
+rem it is there; otherwise finds Python 3.8 or later (py launcher, then python on PATH),
 rem starts doc2kb_web.py with pythonw and closes this window.
 setlocal
 set "HERE=%~dp0"
 if not exist "%HERE%doc2kb_web.py" goto missing
+if exist "%HERE%win-python\pythonw.exe" (
+  start "" "%HERE%win-python\pythonw.exe" "%HERE%doc2kb_web.py"
+  exit /b 0
+)
 call :start py -3
 if not errorlevel 1 exit /b 0
 call :start python
 if not errorlevel 1 exit /b 0
 title doc2kb
 echo Python 3.8 or later was not found.
-echo Install it from python.org with "Add python.exe to PATH" ticked, then double-click this file again.
+echo Use the release zip whose name ends with -windows.zip, which brings its own Python, or
+echo install it from python.org with "Add python.exe to PATH" ticked, then double-click this file again.
 pause
 exit /b 1
 

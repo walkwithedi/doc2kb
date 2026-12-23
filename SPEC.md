@@ -629,15 +629,20 @@ SHA-256 are in `TOOL_UPGRADE_VERSION`; it is never edited here.
   them on.
 - Check: the chosen zip or folder must have the top folder `doc2kb`, a readable `VERSION`, and
   `doc2kb_web.py`, `doc2kb_core.py`, `doc2kb_inc.py`, `doc2kb.sh`, `doc2kb.html` and a launcher. Entries with `..`, an absolute
-  path, a symbolic link or a device file, more than 5000 entries or more than 200 MB unpacked, and a folder
+  path, a symbolic link or a device file, more than 5000 entries or more than 400 MB unpacked, and a folder
   above the tool folder that is not writable are refused with the reason, and nothing changes. The page
   shows current version → new version, the CHANGELOG sections between the two, the kept files and the extra
   files; a lower or equal version is called out as a downgrade or reinstall.
 - Apply: unpack next to the tool folder into `.doc2kb.升级中`, copy the files listed in `upgrade-keep.txt`
-  (`doc2kb_web.log`; the incremental tasks are in `~/.config/doc2kb`, outside the folder), keep execute
+  (`doc2kb_web.log` and its older parts; the incremental tasks are in `~/.config/doc2kb`, outside the folder), keep execute
   bits, then rename the old folder to `.doc2kb.上一版` (only one is kept) and the new one into place. Any
   failure restores the folder. Extra files (neither kept nor in the release) stay with the previous version.
 - Roll back swaps `.doc2kb.上一版` and the tool folder.
+- On Windows files in use cannot be renamed. The check and the unpacking are the same; then a separate process,
+  running from the system temporary folder, waits for the service to quit, moves the contents one by one
+  (retrying while a file is in use), restores them on any failure, starts the service again and writes
+  `tool_upgrade.log`. The restarted page shows the reason when it failed. Top folders named `win-…` (the Python
+  and poppler of the Windows package) are kept when the new release has none.
 - The page: a running task is waited for and no task starts meanwhile; stage text is shown with the buttons
   disabled; an uploaded zip is written only to the system temporary folder and removed afterwards; the
   endpoints check the token, Host and Origin like the others. Afterwards the server runs itself again on the
@@ -883,8 +888,9 @@ missing, what to install, or which alternative to use) instead of failing halfwa
      there. The browser interface takes paths with `\` and drive roots, opens the output folder in Explorer,
      shows messages without a console in a message box, keeps the tasks in `<user folder>\.config\doc2kb`,
      and cancels a run with CTRL_BREAK to its process group (taken as an interrupt, so temporary folders
-     are removed), then ends the process tree. Upgrade in place is not offered: the page, `--upgrade` and
-     `--rollback` say to unpack the new release over the folder. PDF needs poppler's commands on PATH
+     are removed), then ends the process tree. Upgrade and roll back: see Upgrade in place. The Windows
+     package adds Python (`win-python`) and poppler (`win-poppler`); poppler's commands are taken from there
+     first, otherwise PDF needs them on PATH
 24. Large batches (dozens of documents, several folder levels, many identical names) are handled correctly;
     outputs with the same name do not overwrite each other
 

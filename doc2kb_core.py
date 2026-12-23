@@ -53,6 +53,43 @@ from xml.etree import ElementTree as ET
 
 
 log = logging.getLogger('doc2kb')
+
+
+def use_bundled_tools(folder=None):
+    """Put the poppler commands that come with the Windows package (win-poppler next to this file)
+    first on PATH, for this process and the ones it starts. Does nothing without that folder."""
+    top = os.path.join(folder or os.path.dirname(os.path.abspath(__file__)), 'win-poppler')
+    bindir = os.path.join(top, 'Library', 'bin')
+    parts = os.environ.get('PATH', '').split(os.pathsep)
+    if os.path.isdir(bindir) and bindir not in parts:
+        os.environ['PATH'] = os.pathsep.join([bindir] + parts)
+
+
+use_bundled_tools()
+
+
+def setup_log(level):
+    """Log to stderr at level; with DOC2KB_LOG_FILE (set by the browser interface) also append
+    everything from DEBUG up to that file."""
+    root = logging.getLogger()
+    fmt = logging.Formatter(LOG_FORMAT)
+    screen = logging.StreamHandler(sys.stderr)
+    screen.setLevel(level)
+    screen.setFormatter(fmt)
+    root.addHandler(screen)
+    path = os.environ.get('DOC2KB_LOG_FILE')
+    if not path:
+        root.setLevel(level)
+        return
+    root.setLevel(logging.DEBUG)
+    try:
+        fh = logging.FileHandler(path, encoding='utf-8', errors='replace') if sys.version_info >= (3, 9) \
+            else logging.FileHandler(path, encoding='utf-8')
+    except OSError as e:
+        log.warning('no log file: %s', e)
+        return
+    fh.setFormatter(fmt)
+    root.addHandler(fh)
 LOG_FORMAT = '%(asctime)s [%(levelname)s] %(name)s.%(funcName)s:%(lineno)d - %(message)s'
 
 # ---------------------------------------------------------------- labels
@@ -2572,10 +2609,13 @@ def parse_pdf(path, outdir, report, imgdir=None, img_ref='images',
     if save_images:
         os.makedirs(imgdir, exist_ok=True)
 
-    txt = subprocess.run(
+    got = subprocess.run(
         ['pdftotext', '-layout', path, '-'],
         capture_output=True
-    ).stdout.decode('utf-8', 'replace')
+    )
+    txt = got.stdout.decode('utf-8', 'replace')
+    log.debug('pdftotext %s: exit %d, %d characters, %s', fs_text(path), got.returncode, len(txt),
+              got.stderr.decode('utf-8', 'replace').strip()[:2000])
 
     if len(txt.strip()) < 50:
         report.warn(T('pdf_no_text'))
@@ -4358,6 +4398,7 @@ def process_one(src, md_dir, report, args, img_root=None, rel_dir='',
     att_subdir (the folder below attachments/ for long attachments; run_batch and run_files set
     it to the merged output name).
     Long attachments go to md_dir/attachments/ (stat['att_files'] names them)."""
+    log.debug('process %s', fs_text(src))
     ext = os.path.splitext(src)[1].lower()
     base = md_basename or safe_name(os.path.splitext(os.path.basename(src))[0])
     save_imgs = not getattr(args, 'no_images', False)
@@ -5562,8 +5603,10 @@ def main(argv=None):
 
     ap = build_parser()
     args = ap.parse_args(argv)
-    logging.basicConfig(level=args.log_level, format=LOG_FORMAT, stream=sys.stderr)
+    setup_log(args.log_level)
     set_lang(args.lang)
+    log.debug('Python %s, pdftotext %s, arguments %s', sys.version.split()[0], shutil.which('pdftotext'),
+              [fs_text(str(a)) for a in (sys.argv[1:] if argv is None else argv)])
 
     if args.batch:
         return run_batch(args)

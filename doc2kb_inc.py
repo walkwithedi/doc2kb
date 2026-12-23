@@ -593,12 +593,6 @@ def run(o):
     return 0
 
 
-WIN_UPGRADE = ('Upgrade in place is not available on Windows: unpack the new release and copy the files of its doc2kb '
-               'folder over this folder (doc2kb_web.log and your settings are not touched).',
-               'Windows 上不支持原地升级：请把新版 zip 解压，用其中 doc2kb 目录里的文件覆盖本工具目录'
-               '（doc2kb_web.log 与增量任务设置不受影响）。')
-
-
 def main(argv=None):
     global UI_LANG
     for name in ('stdout', 'stderr'):           # pythonw (the Task Scheduler) has no console
@@ -623,10 +617,20 @@ def main(argv=None):
     level = level if level in ('DEBUG', 'INFO', 'WARNING', 'ERROR') else os.environ.get('LOG_LEVEL', 'WARNING').upper()
     logging.basicConfig(level=level if level in ('DEBUG', 'INFO', 'WARNING', 'ERROR') else 'WARNING',
                         format=LOG_FORMAT, stream=sys.stderr)
+    if os.environ.get('DOC2KB_LOG_FILE'):       # the browser interface's log: everything from DEBUG up
+        root = logging.getLogger()
+        for h in root.handlers:
+            h.setLevel(root.level)
+        try:
+            fh = logging.FileHandler(os.environ['DOC2KB_LOG_FILE'], encoding='utf-8')
+            fh.setFormatter(logging.Formatter(LOG_FORMAT))
+            root.addHandler(fh)
+            root.setLevel(logging.DEBUG)
+        except OSError as e:
+            log.warning('no log file: %s', e)
+        log.debug('Python %s, arguments %s', sys.version.split()[0], args)
     try:
         if args and args[0] in ('--upgrade', '--rollback'):
-            if IS_WIN:
-                raise Stop(1, t(*WIN_UPGRADE))
             if not os.path.isfile(WEB):
                 raise Stop(1, t('%s not found; unpack the whole doc2kb folder again.' % WEB,
                                 '未找到 %s，请重新解压完整的 doc2kb 目录。' % WEB))

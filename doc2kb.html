@@ -762,6 +762,7 @@ dialog[open]{animation:dialog-in .16s cubic-bezier(.2,.8,.3,1)}
       <div class="menu" id="app-menu" role="menu">
         <button class="menu__item" type="button" role="menuitem" id="up-open" aria-expanded="false" aria-controls="upgrade"></button>
         <button class="menu__item" type="button" role="menuitem" id="up-open-rollback"><span data-t="menu_rollback"></span></button>
+        <button class="menu__item" type="button" role="menuitem" id="logs-save"><span data-t="menu_logs"></span></button>
       </div>
     </div>
     <span class="appbar__divider"></span>
@@ -1583,7 +1584,8 @@ const S = {
 Object.assign(S.en, {
   app_sub: 'Office, PDF and mail files → Markdown for a knowledge base',
   lang_label: 'Language', help: 'Help', more: 'More', ok: 'OK',
-  menu_rollback: 'Roll back to previous version…',
+  menu_rollback: 'Roll back to previous version…', menu_logs: 'Save logs as zip',
+  logs_ok: 'Logs saved to the browser\'s download folder. They hold file names and paths, no document text.', logs_failed: 'Saving the logs failed: {0}. Reload the page and try again.',
   step_wait_scan: 'Available after the scan in step 1.',
   step_output_meta: 'Where the md files go and how they are written',
   src_done: '{0} documents · {1}',
@@ -1610,7 +1612,8 @@ Object.assign(S.en, {
 Object.assign(S.zh, {
   app_sub: '办公文档、PDF 和邮件 → 供知识库使用的 Markdown',
   lang_label: '界面语言', help: '使用说明', more: '更多', ok: '好',
-  menu_rollback: '退回上一版……',
+  menu_rollback: '退回上一版……', menu_logs: '打包日志',
+  logs_ok: '日志已打包，在浏览器的下载目录里。日志含文件名和路径，不含文档正文。', logs_failed: '打包日志失败：{0}。请刷新页面后重试。',
   step_wait_scan: '完成第 1 步的扫描后在这里继续。',
   step_output_meta: 'md 写到哪里、怎样写',
   src_done: '{0} 份文档 · {1}',
@@ -2627,6 +2630,8 @@ function upWatch() {
     api('/api/upgrade').then(st => {
       if (upRestarting || (st.state === 'idle' && upVersion && st.current && st.current !== upVersion)) {
         if (st.state === 'idle') { upSay('ok', L.up.reconnected); location.reload(); return; }
+        // Windows: the files are replaced after the service quit; the restarted one says when that failed
+        if (st.state === 'failed') { upRestarting = false; upBusy = false; upButtons(); upStatus().catch(() => {}); upSay('bad', st.message); return; }
       } else if (st.state === 'waiting' || st.state === 'running') {
         upSay('info', st.stage);
       } else if (st.state === 'done') {
@@ -2671,11 +2676,6 @@ $('up-rollback').addEventListener('click', async () => {
 });
 function openUpgrade(focusRollback) {
   $('up-open').setAttribute('aria-expanded', 'true'); openDialog('upgrade');
-  if (status && status.upgrade_off) {     // Windows: no upgrade in place, only how to do it by hand
-    $('up-drop').hidden = true; $('up-dir-label').hidden = true; $('up-rollback').hidden = true;
-    upSay('warn', status.upgrade_off);
-    return;
-  }
   upStatus().then(() => { if (focusRollback && !$('up-rollback').disabled) $('up-rollback').focus(); })
     .catch(err => upSay('bad', L.up.infoFailed(upWhy(err))));
 }
@@ -2689,6 +2689,18 @@ function upTexts() {
   $('up-dir-text').textContent = L.up.dir; $('up-rollback').textContent = L.up.rollback;
 }
 
+$('logs-save').addEventListener('click', async () => {
+  try {
+    const r = await fetch('/api/logs', {headers: {'X-Token': TOKEN}});
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(await r.blob());
+    a.download = 'doc2kb-logs-' + new Date().toISOString().slice(0, 16).replace(/[-:]/g, '').replace('T', '-') + '.zip';
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    toast('ok', t('logs_ok'));
+  } catch (e) { toast('err', t('logs_failed', e.message)); }
+});
 $('quit').addEventListener('click', async () => {
   if (jobRunning && !await ask(t('quit_running'), t('ask_quit'))) return;
   post('/api/quit').then(r => serviceGone(r.waiting ? t('closed_wait') : t('closed'))).catch(() => serviceGone());

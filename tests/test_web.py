@@ -21,16 +21,53 @@ import doc2kb_fixtures as fx  # noqa: E402
 import doc2kb_web as web  # noqa: E402
 
 
+class FileLogTest(unittest.TestCase):
+    def test_debug_log_from_service_and_converter(self):
+        """doc2kb_web.log holds DEBUG lines of the service and of the converter it starts, not the token."""
+        d = tempfile.mkdtemp(prefix="d2k-log-")
+        try:
+            tool, src = os.path.join(d, "doc2kb"), os.path.join(d, "src")
+            os.makedirs(tool)
+            os.makedirs(src)
+            for n in ("doc2kb_web.py", "doc2kb_core.py", "doc2kb_inc.py", "doc2kb_dedup.py", "doc2kb.html",
+                      "tool_upgrade.py", "VERSION"):
+                shutil.copy(os.path.join(ROOT, n), tool)
+            with open(os.path.join(tool, "doc2kb_web.log"), "wb") as f:
+                f.write(b"x" * (web.LOG_BYTES + 1))
+            fx.docx(os.path.join(src, "a.docx"), english=True, intro="Text.")
+            srv = Server(script=os.path.join(tool, "doc2kb_web.py"))
+            try:
+                srv.request("POST", "/api/scan", {"src": src})
+                srv.wait_job()
+                st, got = srv.request("POST", "/api/run", {"src": src, "out": os.path.join(d, "out"), "all": True,
+                                                           "count": 1, "merge": True})
+                self.assertEqual(st, 200, got)
+                srv.wait_job()
+                st, raw = srv.request("GET", "/api/logs")
+                self.assertEqual((st, raw[:2]), (200, "PK"))
+                self.assertEqual(srv.request("GET", "/api/logs", token=False)[0], 403)
+            finally:
+                srv.stop()
+            with open(os.path.join(tool, "doc2kb_web.log"), encoding="utf-8") as f:
+                text = f.read()
+            self.assertIn("[DEBUG] doc2kb.process_one", text)
+            self.assertIn("system: ", text)
+            self.assertNotIn(srv.token, text)
+            self.assertTrue(os.path.exists(os.path.join(tool, "doc2kb_web.log.1")))
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+
 class Server:
     """doc2kb_web.py in a child process, without a browser."""
 
-    def __init__(self, lang="en", home=None, log_level="WARNING"):
+    def __init__(self, lang="en", home=None, log_level="WARNING", script=WEB):
         env = dict(os.environ, PYTHONIOENCODING="utf-8", LOG_LEVEL=log_level)
         if home:
             env["HOME"] = home
             env["USERPROFILE"] = home       # what ~ means on Windows
         self.err = tempfile.TemporaryFile(mode="w+", encoding="utf-8")
-        self.proc = subprocess.Popen([sys.executable, WEB, "--no-browser", "--lang", lang],
+        self.proc = subprocess.Popen([sys.executable, script, "--no-browser", "--lang", lang],
                                      stdout=subprocess.PIPE, stderr=self.err,
                                      universal_newlines=True, encoding="utf-8", env=env)
         line = self.proc.stdout.readline()
