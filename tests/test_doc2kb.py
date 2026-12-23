@@ -413,8 +413,8 @@ class AttachmentTest(Tmp):
         text = read(os.path.join(out, "names.md"))
         self.assertIn("Text one", text)
         self.assertIn("Text two", text)
-        self.assertIn("**Inline attachment: %s**" % up, text)
-        self.assertIn("**Inline attachment: absolute.docx**", text)
+        self.assertIn("**Inline attachment (Word): %s**" % up, text)
+        self.assertIn("**Inline attachment (Word): absolute.docx**", text)
         self.assertIn("attachment-", text)
 
     def test_pdf_attachment_list_parsing(self):
