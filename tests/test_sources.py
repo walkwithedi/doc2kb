@@ -10,8 +10,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock as mock
 import zipfile
-from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TESTS = os.path.dirname(os.path.abspath(__file__))
@@ -53,13 +53,15 @@ def picture_pdf(path, width, height, text=()):
     data = bytes([90]) * (width * height)
     content = ("q 200 0 0 200 100 100 cm /Im1 Do Q BT /F1 12 Tf 72 720 Td 14 TL " +  # sensitive-scan: ignore
                " ".join("(" + t + ") '" for t in text) + " ET")
+    page = (b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> "
+            b"/XObject << /Im1 6 0 R >> >> /Contents 5 0 R >>")
+    image = (b"<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceGray /BitsPerComponent 8 "
+             b"/Length %d >>\nstream\n" % (width, height, len(data)))
     objs = [b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> "
-            b"/XObject << /Im1 6 0 R >> >> /Contents 5 0 R >>",
+            page,
             b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
             b"<< /Length %d >>\nstream\n%s\nendstream" % (len(content), content.encode()),
-            b"<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceGray /BitsPerComponent 8 "
-            b"/Length %d >>\nstream\n" % (width, height, len(data)) + data + b"\nendstream"]
+            image + data + b"\nendstream"]
     out, offsets = b"%PDF-1.4\n", []
     for i, o in enumerate(objs, 1):
         offsets.append(len(out))
@@ -336,7 +338,7 @@ class PackTest(Tmp):
         z, = self.zips()
         self.assertIn("deck/pic.pptx", {r["Source path"].replace("\\", "/") for r in self.rows(z)})
         self.assertFalse(os.path.exists(os.path.join(self.out, core.SRC_PENDING)))
-        p = self.batch()                    # the unreadable ones fail again, the packed ones are left out
+        self.batch()                        # the unreadable ones fail again, the packed ones are left out
         self.assertNotIn("pic.pptx", str(self.rows(self.zips()[-1])))
 
     def test_cancelled_run(self):
