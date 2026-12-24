@@ -355,6 +355,58 @@ a lossy copy.
 PDF is still supported (sometimes there is nothing else): extract the text layer and the embedded bitmaps;
 if the text layer is empty, warn "probably a scan" (the tool does no OCR).
 
+Pictures are **counted whether or not they are exported** (`pdfimages -list`), leaving out icons, dividers and
+repeated logos as in 3.10; a document full of pictures must not look like one without any. A PDF without any
+text has no text to compare, so two of them are never taken for duplicates (3.8, 6.3) unless their bytes are
+the same.
+
+### 3.10 Source files to keep
+
+Some content cannot become text here: pictures, drawings, scans, formats the tool cannot read. The
+documents concerned are packed **as they are** into a zip in the output folder, so the missing part can be read
+from them later without searching the source folders again.
+
+**Taken**, each with its reason (a code and a sentence):
+
+| Code | Meaning |
+| --- | --- |
+| `pictures` | the document, or an attachment in it, shows pictures. Not counted: icons (under 120 pixels both ways), dividers (under 16 pixels one way) and a picture placed 3 times or more in one document. A picture whose size cannot be read counts. Pictures in spreadsheet cells and in legacy Office files count too |
+| `drawing` | a slide, a sheet or the text holds a chart, a SmartArt, a connector that joins shapes or has an arrow head, or at least 3 drawn shapes (text boxes and placeholders are none); every Visio drawing |
+| `scan` | a PDF with fewer than 50 characters per page |
+| `attachment` | an attachment did not reach the text: damaged, too large, nested too deep, a type the tool does not read, or attachments switched off (a mail's signature file and business cards do not count) |
+| `cut` | a sheet was cut off at the row limit |
+| `failed` | the conversion failed |
+| `format` | a format the tool cannot read (`.msg`, `.vsd`, `.7z`, `.rar`) |
+| `unknown` | the pictures could not be checked, for example a PDF without `pdfimages` |
+
+In doubt a document is taken: one file too many costs little, a missing one means searching for it again.
+Vector drawings inside a PDF cannot be recognised and are not a reason.
+
+**Not taken**: documents whose text has everything; copies with the same bytes; copies with the same text,
+unless they show other pictures than the copy kept; documents kept from an earlier run (their files were taken
+by that run); in incremental runs documents that were only moved, and files packed by an earlier run
+(`.doc2kb_watch_sources` in the output folder holds their hashes), so a file that fails again is not packed
+again.
+
+**The zip**: `<output name>_sources_YYYYMMDD-HHMM.zip` (`_原文件_` in Chinese) with the files under `sources/`
+(`原文件/`) in their source folders and `list.csv` (`清单.csv`, UTF-8 with a byte order mark): number, file in the
+zip, Markdown file, document in it (the section heading in merged mode), source path, reason codes, reason,
+number of pictures, last modified, size, SHA-256, note. Characters some systems do not allow in names become
+`_`; the list keeps the real path. A document inside an archive is taken out of it, as
+`sources/pack.zip/a/report.docx`; when one member cannot be opened (encrypted, over the limits, damaged) the archive is
+taken whole, once, and its other members are not taken again. More than about 1 GB of files makes several
+zips, `…-01.zip`, `…-02.zip`, each complete with its own list. Without a file to take there is no zip. Earlier
+zips are never replaced or removed; the walk skips them when the output folder lies in the source folder.
+
+**It never harms the conversion.** Packing comes last. When it fails (disk full, output folder not writable) the
+conversion stands, no unfinished zip stays, the summary, the report and `STAT sources_failed 1` say so, and
+the files are noted in `.doc2kb_sources_pending`; the next run into the same output folder packs them, also
+when it has nothing new to convert. The same file covers a cancelled run with one file per document. A source
+file that cannot be read any more is listed in the report.
+
+**Switch**: on by default for folder batches, chosen files and incremental tasks; `--no-sources` (`-S`) and
+the page's option turn it off. Library calls with a `writer` (5.6) never pack.
+
 ---
 
 ## 4. Pictures
@@ -465,6 +517,8 @@ as identical bytes.
   original path
 - incremental: `<source folder>_YYYYMMDD_<suffix>.md`; a second run on the same day adds the time, as in
   `<source folder>_YYYYMMDD-HHMM_<suffix>.md`
+- source files (3.10): `<merged name or source folder>_sources_YYYYMMDD-HHMM.zip`, with `-01`, `-02`, … when there
+  are several and `_2` for a second run in the same minute
 - long attachments (3.5): `attachments/<document>-<n>-<attachment>.md` (`附件/` in Chinese); in merged and
   incremental runs `attachments/<merged file name>/…`. A document removed as a duplicate takes its
   attachment files with it.
@@ -565,7 +619,7 @@ The walk skips hidden folders, lock files (the office suite's temporary files) a
 folders (or it nests into itself).
 
 Options at least: merge, convert attachments (with the length above which an attachment gets its own
-file), export pictures, contact sheets, keep every copy.
+file), export pictures, contact sheets, keep every copy, collect source files (3.10).
 
 **One failing file never stops a batch.** Record the reason in the report and continue. Failure types to
 handle: damaged, encrypted, wrong format, parse error.
@@ -598,7 +652,7 @@ shrank.
   button while it runs, and its result once it ended.
 - **Defaults**: output folder `<source>/_doc2kb` (`_知识库` in Chinese; for chosen files the folder of the
   first file), merge on, attachments converted (own file above 20000 characters), **pictures not
-exported**, duplicates kept once.
+exported**, duplicates kept once, source files collected.
 - **Only this run counts**: a report older than the run is never shown as its result; a program that
   fails shows its exit code and output.
 - **Files that cannot be processed do not stop the rest**: unsupported legacy formats are listed and left out; PDF
@@ -707,7 +761,8 @@ last run would be processed twice. Also record the last run's "path + change tim
   its first unfinished batch
 - started by the browser interface (environment `DOC2KB_PROGRESS=1`), the script passes the converter's
   `[i/n]` and `BATCH` lines on as they come; otherwise (cron) its output stays the short summary
-- **nothing new: exit quietly**, write no empty file, exit code success
+- **nothing new: exit quietly**, write no empty file, exit code success. A new file in a format the tool cannot
+  read, or files an earlier run could not pack (3.10), still give a zip of source files and a line saying so
 - a run log records each run's mode, start, number scanned, number new, output file and duration;
   **a run with nothing new also gets a line** (to show the schedule really runs)
 - each batch's report and image list are named after the batch, so the next run does not overwrite them

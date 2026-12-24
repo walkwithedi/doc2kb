@@ -82,12 +82,17 @@ async function noScroll(page, width, what) {
     await page.keyboard.press('ArrowRight');
     assert.strictEqual(await page.getAttribute('#tab-files', 'aria-selected'), 'true');
     await page.click('#tab-batch');
+    // the source files are collected unless the option is switched off
+    assert.ok(await page.isChecked('.opts[data-prefix="b"] .o-sources'));
+    assert.ok(await page.isChecked('.opts[data-prefix="f"] .o-sources'));
+    assert.ok(await page.isChecked('#taskSources'));
     // run: the task bar shows while it runs, then the result card with figures
     await page.click('#run');
     await page.waitForFunction(() => !document.getElementById('batchResult').hidden, null, {timeout: 120000});
     assert.ok(await page.isHidden('#jobbar'));
     assert.match(await page.textContent('#batchResult .r-badge'), /已完成|需注意/);
     assert.ok(await page.isVisible('#batchResult .r-stats'));
+    assert.match(await page.textContent('#batchResult .r-summary'), /原文件归集/);
     // a second run asks before replacing, in the page's own dialog
     await page.click('#run');
     await page.waitForFunction(() => document.getElementById('ask').open, null, {timeout: 20000});

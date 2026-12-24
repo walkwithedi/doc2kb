@@ -41,6 +41,7 @@ from urllib.parse import parse_qs, urlsplit
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import doc2kb_core as core  # noqa: E402  constants and labels only; conversions run in a child
+import doc2kb_inc as inc  # noqa: E402  labels only; the tasks run in a child
 import doc2kb_dedup as dedup  # noqa: E402  labels only; the clean-up runs in a child
 try:
     import tool_upgrade  # noqa: E402  the upgrade module (an unchanged copy); everything else works without it
@@ -69,7 +70,8 @@ MAX_LIST = 5000         # entries shown for one folder
 OUTPUT_TAIL = 200       # lines of core output kept for the page
 PROGRESS_RE = re.compile(r'^\[(\d+)/(\d+)\]\s*(.*)$')
 BATCH_RE = re.compile(r'^BATCH\t(\d+)\t(\d+)$')
-MACHINE_LINES = ('OK\t', 'LEGACY\t', 'FILTERED\t', 'BATCH\t')   # not shown on the page
+SOURCES_RE = re.compile(r'^SOURCES\t(\d+)\t(\d+)$')
+MACHINE_LINES = ('OK\t', 'LEGACY\t', 'FILTERED\t', 'BATCH\t', 'SOURCES\t')   # not shown on the page
 DATE_RE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
 
 # messages from this program, (English, Chinese)
@@ -284,6 +286,7 @@ class Job:
         self.current = ''
         self.batch = 0
         self.batches = 0
+        self.packed = self.to_pack = 0      # source files being collected
         self.task = 0           # tasks run: the task running now, of how many, its name
         self.tasks = 0
         self.task_name = ''
@@ -317,6 +320,7 @@ class Job:
                 step['first'] = len(self.lines)
                 # document progress ([i/n], BATCH lines) is counted per step
                 self.cur = self.total = self.batch = self.batches = 0
+                self.packed = self.to_pack = 0
                 self.current = ''
                 self.task, self.tasks, self.task_name = i, len(self.steps), step['name']
             if step.get('argv'):
@@ -381,6 +385,9 @@ class Job:
             m = BATCH_RE.match(line)
             if m:
                 self.batch, self.batches = int(m.group(1)), int(m.group(2))
+            m = SOURCES_RE.match(line)
+            if m:
+                self.packed, self.to_pack = int(m.group(1)), int(m.group(2))
 
     def cancel(self):
         with self.lock:
@@ -461,14 +468,18 @@ class Job:
             if 'rc' not in step:
                 continue    # not reached: cancelled before
             lines = [l for l in self.lines[step['first']:step['last']] if l.strip()]
+            # what was written: the last line, and with it the lines about source files that follow
+            last = max(0, len(lines) - 1)
+            while last and lines[last].startswith(inc.SOURCE_LINES[LANG]):
+                last -= 1
             out.append({'name': step['name'], 'rc': step['rc'], 'first_run': step['first_run'],
                         'dry_run': step['dry_run'], 'log': step['log'],
-                        'last_line': lines[-1] if lines else '',
+                        'last_line': '\n'.join(lines[last:]),
                         'output': '\n'.join(lines[-OUTPUT_TAIL:])})
         return {'tasks': out}
 
     def _scan_result(self):
-        ok, legacy, filtered = [], [], 0
+        ok, legacy, unread, filtered = [], [], [], 0
         if self.rc != 0 or self.cancelled:
             return {}
         for line in self.lines:
@@ -477,10 +488,12 @@ class Job:
                 ok.append({'rel': parts[1], 'size': parts[2]})
             elif parts[0] == 'LEGACY' and len(parts) >= 2:
                 legacy.append(parts[1])
+                if len(parts) < 5 or parts[4] != 'old':
+                    unread.append(parts[1])     # in the date range: a run can pack it
             elif parts[0] == 'FILTERED':
                 filtered += 1
         src = self.params['src']
-        return {'files': ok, 'legacy': legacy, 'filtered': filtered,
+        return {'files': ok, 'legacy': legacy, 'unread': unread, 'filtered': filtered,
                 'out_default': default_out(src)}
 
     def _run_result(self):
@@ -495,7 +508,7 @@ class Job:
                 failed.append(parts[1])
         # the human summary: the lines after the last blank line, without STAT and FAILED
         blank = max((i for i, l in enumerate(self.lines) if not l.strip()), default=-1)
-        if self.rc == 0:
+        if self.rc in (0, core.NO_MATCH):
             summary = [l for l in self.lines[blank + 1:]
                        if not l.startswith(('STAT\t', 'FAILED\t'))]
         report_path = os.path.join(out, core.T('report_file'))
@@ -520,6 +533,7 @@ class Job:
                     'rc': self.rc, 'started': self.started, 'finished': self.finished,
                     'cur': self.cur, 'total': self.total, 'current': self.current,
                     'batch': self.batch, 'batches': self.batches,
+                    'packed': self.packed, 'to_pack': self.to_pack,
                     'task': self.task, 'tasks': self.tasks, 'task_name': self.task_name,
                     'output': '\n'.join(shown[-tail:]),
                     'result': self.result if not self.running else None}
@@ -574,7 +588,7 @@ def common_options(data, out, merge):
         raise ValueError(M('bad_att_max'))
     params = {'out': out, 'merge': merge, 'inline': bool(data.get('inline')), 'images': images,
               'keep_dups': bool(data.get('keep_dups')), 'sheets': sheets,
-              'attach_max_chars': att_max}
+              'attach_max_chars': att_max, 'sources': bool(data.get('sources', True))}
     argv = ['-o', out, '--lang', LANG]
     if merge:
         argv.append('--merge')
@@ -588,6 +602,8 @@ def common_options(data, out, merge):
         argv.append('--no-dedup')
     if sheets:
         argv.append('--sheets')
+    if not params['sources']:
+        argv.append('--no-sources')
     return params, argv
 
 
@@ -641,6 +657,9 @@ def run_plan(data):
         argv += ['--since', since]
     if params['force']:
         argv.append('--force')
+    if only is not None and params['sources']:
+        # formats that cannot be converted have no row to tick; they are packed with the rest
+        only = only + [r for r in (data.get('unread') or []) if isinstance(r, str) and r.strip()]
     return params, argv, only, '--only'
 
 
@@ -667,7 +686,7 @@ def files_plan(data):
     params, opts = common_options(data, out, merge)
     params.update({'kind': 'files', 'src': src, 'since': '', 'force': False, 'files': files,
                    'count': len(files), 'skipped_pdf': skipped_pdf, 'skipped_legacy': legacy})
-    return params, [sys.executable, '-u', CORE] + opts, files, '--files'
+    return params, [sys.executable, '-u', CORE] + opts, files + (legacy if params['sources'] else []), '--files'
 
 
 def run_check(params):
@@ -850,6 +869,8 @@ def task_steps(data):
                 argv += ['-d', str(days)]
             if dry:
                 argv.append('-n')
+            if not data.get('sources', True):
+                argv.append('-S')
             step['argv'] = argv
         steps.append(step)
     return steps
@@ -1218,7 +1239,8 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as e:
                 self.send_json(400, {'error': str(e)})
                 return
-            params = {'names': [st['name'] for st in steps], 'dry_run': bool(data.get('dry_run'))}
+            params = {'names': [st['name'] for st in steps], 'dry_run': bool(data.get('dry_run')),
+                      'sources': bool(data.get('sources', True))}
             if not job.start('tasks', params, None, steps=steps):
                 self.send_json(409, {'error': M('busy')})
                 return

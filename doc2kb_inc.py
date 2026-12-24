@@ -30,6 +30,9 @@ WEB = os.path.join(HERE, 'doc2kb_web.py')
 IS_WIN = os.name == 'nt'
 LOG_FORMAT = '%(asctime)s [%(levelname)s] %(name)s.%(funcName)s:%(lineno)d - %(message)s'
 MAX_TRIES = 3
+# how doc2kb_core.py starts its lines about the source files (labels src_at, src_failed, src_missing_n)
+SOURCE_LINES = {'en': ('source files: ', 'source files not packed: ', 'source files that could not be read: '),
+                'zh': ('原文件归集: ', '原文件归集失败: ', '读不到、没有归集的原文件: ')}
 log = logging.getLogger('doc2kb_inc')
 
 UI_LANG = 'en'
@@ -109,6 +112,9 @@ HELP_ZH = '''doc2kb_inc.py（doc2kb.sh 带参数时运行它）— 文档转知�
   -I                不导出图片（默认行为）
   -E                不解析附件（文档内嵌对象、邮件附件、PDF 内附件），只登记清单
   -a N              附件解析后超过 N 字时单独成文件，放在 输出目录/附件/，默认 20000
+  -S                不归集原文件。默认把内容没有全部转成 md 的文档（有图片、形状画的图、
+                    扫描件、附件没转成功、转换失败、工具读不了的格式）原样打包成输出目录下的
+                    「名称_原文件_时间.zip」，附清单写明对应的 md 和收集原因；超过 1 GB 分成几个 zip
   -x 后缀           输出文件名后缀，默认「增量」
   -b N              每批文档数，默认 1000（0 表示不分批）；超过时写成分卷 名称-01.md、
                     名称-02.md……，另附 名称-索引.md；中途中断后当天再次运行，从第一个未完成的批接着做
@@ -171,6 +177,10 @@ Other options:
                     they are only listed
   -a N              an attachment whose text is longer than N characters goes to its own
                     file in OUTPUT/attachments/, default 20000
+  -S                do not pack source files. By default the documents whose content is not all in
+                    the md (pictures, drawings, scans, attachments not read, failures, formats
+                    the tool cannot read) go into OUTPUT/NAME_sources_TIME.zip as they are, with
+                    a list of the md each belongs to and why; more than 1 GB makes several zips
   -x SUFFIX         output name suffix, default "incremental" ("增量" in Chinese)
   -b N              files per batch, default 1000 (0 = one batch); more files than that are
                     written as volumes NAME-01.md, NAME-02.md, ... with NAME-index.md, and an
@@ -180,7 +190,7 @@ Other options:
   -h                show this help
 
 Every short option has a long form (--days / --since / --images / --no-images / --no-inline /
---attach-max-chars / --name-suffix / --batch-size / --dry-run). Input methods and web pages often
+--attach-max-chars / --no-sources / --name-suffix / --batch-size / --dry-run). Input methods and web pages often
 turn -- into a dash (— or –); the script turns those back into --, but short options avoid the problem.
 
 Upgrade (passed to doc2kb_web.py; not on Windows, where a new release is unpacked over the folder):
@@ -242,13 +252,13 @@ def undash(args):
 
 LONG = {'--source': '-s', '--output': '-o', '--days': '-d', '--since': '-t', '--no-images': '-I',
         '--images': '-i', '--no-inline': '-E', '--attach-max-chars': '-a', '--name-suffix': '-x',
-        '--batch-size': '-b', '--dry-run': '-n', '--help': '-h'}
+        '--batch-size': '-b', '--no-sources': '-S', '--dry-run': '-n', '--help': '-h'}
 WITH_VALUE = ('-s', '-o', '-d', '-t', '-a', '-x', '-b')
 
 
 def parse(args):
     o = {'src': '', 'out': '', 'days': '', 'since': '', 'noimg': True, 'noinline': False,
-         'att_max': '20000', 'suffix': t('incremental', '增量'), 'batch': '1000', 'dry': False}
+         'att_max': '20000', 'suffix': t('incremental', '增量'), 'batch': '1000', 'dry': False, 'nosrc': False}
     keys = {'-s': 'src', '-o': 'out', '-d': 'days', '-t': 'since', '-a': 'att_max', '-x': 'suffix', '-b': 'batch'}
     i = 0
     while i < len(args):
@@ -263,6 +273,8 @@ def parse(args):
             o['noimg'] = False
         elif a == '-E':
             o['noinline'] = True
+        elif a == '-S':
+            o['nosrc'] = True
         elif a == '-n':
             o['dry'] = True
         elif a == '-h':
@@ -339,7 +351,7 @@ def run_core(args, progress=False):
             for line in p.stdout:
                 line = line.rstrip('\n')
                 lines.append(line)
-                if progress and (re.match(r'^\[[0-9]', line) or line.startswith('BATCH\t')):
+                if progress and (re.match(r'^\[[0-9]', line) or line.startswith(('BATCH\t', 'SOURCES\t'))):
                     print(line, flush=True)
         rc = p.wait()
     except BaseException:
@@ -423,13 +435,24 @@ def run(o):
         if x.startswith('OK'):
             f = x.split('\t')
             cand.append('%s\t%s' % (f[1] if len(f) > 1 else '', f[3] if len(f) > 3 else ''))
+    # formats the converter cannot read, changed in the range: nothing to convert, only to be packed
+    unread = []
+    for x in scan if not o['nosrc'] else []:
+        f = x.split('\t')
+        if f[0] == 'LEGACY' and len(f) > 4 and f[4] != 'old':
+            unread.append('%s\t%s' % (f[1], f[3]))
 
     done = read_lines(done_list)
     if use_state and any(done):
         seen = set(done)
         only = [c.split('\t')[0] for c in cand if c not in seen]
+        pack = [c.split('\t')[0] for c in unread if c not in seen]
     else:
         only = [c.split('\t')[0] for c in cand]
+        pack = [c.split('\t')[0] for c in unread]
+    cand += unread
+    # files an earlier run could not pack are packed now, even with nothing new
+    left_over = not o['nosrc'] and os.path.exists(os.path.join(out, '.doc2kb_sources_pending'))
 
     def src_exists(rel):
         p = rel
@@ -483,7 +506,7 @@ def run(o):
             print('\n'.join(only))
         return 0
 
-    if n_new == 0:
+    if n_new == 0 and not pack and not left_over:
         wlog('%s%s%s=%s %s=%s %s=%d %s=%d%s' % (
             t('nothing new', '无新增'), lp, t('mode', '模式'), mode, t('from', '起点'), since,
             t('older', '早于起点'), n_filt, t('legacy', '旧格式'), n_legacy, rp))
@@ -502,7 +525,7 @@ def run(o):
         name = '%s%s_%s' % (tag, start.strftime('%Y%m%d-%H%M'), o['suffix'])
 
     only_file = os.path.join(out, '.doc2kb_watch_only.%d' % os.getpid())
-    write_lines(only_file, only)
+    write_lines(only_file, only + pack)
     try:
         args = ['--batch', src, '-o', out, '--time-basis', 'newest', '--since', since, '--only', only_file,
                 '--merge', '--merge-name', name, '--fp-db', fp_db, '--batch-size', o['batch'],
@@ -511,6 +534,8 @@ def run(o):
             args.append('--no-images')
         if o['noinline']:
             args.append('--no-inline')
+        if o['nosrc']:
+            args.append('--no-sources')
         rc, run_out = run_core(args, progress=os.environ.get('DOC2KB_PROGRESS') == '1')
     finally:
         try:
@@ -518,12 +543,18 @@ def run(o):
         except OSError:
             pass
     elapsed = int((datetime.datetime.now() - start).total_seconds())
+    # the core's summary lines about the source files: where the zips are, or why there is none
+    src_lines = [x.strip() for x in run_out if x.strip().startswith(SOURCE_LINES[UI_LANG])]
+    for x in src_lines:
+        wlog(x)
 
     if rc == 10:
         wlog('%s%s%s=%s %s=%s%s' % (t('nothing new (empty on second look)', '无新增（复查后为空）'), lp,
                                    t('mode', '模式'), mode, t('from', '起点'), since, rp))
         move_watermark()
         record_done([])
+        for x in src_lines:
+            print(x)
         return 0
     if rc != 0:
         err(t('processing failed:', '处理失败:'))
@@ -590,6 +621,8 @@ def run(o):
     else:
         print(t('Wrote %s (%d documents, %s characters)' % (target, n_new, chars or 0),
                 '已生成: %s（%d 份文档，%s 字符）' % (target, n_new, chars or 0)))
+    for x in src_lines:
+        print(x)
     return 0
 
 

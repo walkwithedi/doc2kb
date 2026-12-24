@@ -10,6 +10,7 @@ import sys
 import tempfile
 import time
 import unittest
+import zipfile
 import unittest.mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -167,6 +168,7 @@ class WebTest(unittest.TestCase):
         rels = [f["rel"] for f in job["result"]["files"]]
         self.assertIn("report-en.docx", rels)
         self.assertEqual(job["result"]["legacy"], ["legacy-en.msg"])
+        self.assertEqual(job["result"]["unread"], ["legacy-en.msg"])
         out = job["result"]["out_default"]
         self.assertEqual(out, os.path.join(self.src, "_doc2kb"))
         body = {"src": self.src, "out": out, "only": ["report-en.docx", "mail-en.eml"],
@@ -186,6 +188,43 @@ class WebTest(unittest.TestCase):
         # a second run would replace the merged file: the check says so
         st, check = self.srv.request("POST", "/api/check", body=body)
         self.assertEqual(check["replace"], ["src.md"])
+
+    def zips(self, out):
+        """{zip name: names in it} of the source file zips in a folder."""
+        found = {}
+        for n in sorted(os.listdir(out)):
+            if n.endswith(".zip"):
+                with zipfile.ZipFile(os.path.join(out, n)) as z:
+                    found[n] = z.namelist()
+        return found
+
+    def test_source_files_of_a_ticked_list(self):
+        out = os.path.join(self.tmp, "out")
+        body = {"src": self.src, "out": out, "only": ["report-en.docx"], "unread": ["legacy-en.msg"], "merge": True}
+        st, check = self.srv.request("POST", "/api/check", body=body)
+        self.assertEqual((st, check["count"]), (200, 1))      # what cannot be converted is not counted
+        st, d = self.srv.request("POST", "/api/run", body=body)
+        self.assertEqual(st, 200, d)
+        job = self.srv.wait_job()
+        self.assertEqual((job["rc"], job["result"]["stats"]["sources_failed"]), (0, "0"), job["output"])
+        zips = self.zips(out)
+        self.assertEqual(len(zips), 1, job["output"])
+        (name, names), = zips.items()
+        self.assertIn("sources/legacy-en.msg", names)
+        self.assertIn("list.csv", names)
+        self.assertIn(name, "\n".join(job["result"]["summary"]))
+        self.assertNotIn("SOURCES\t", job["output"])
+        self.assertTrue(job["params"]["sources"])
+
+    def test_source_files_switched_off(self):
+        out = os.path.join(self.tmp, "out")
+        body = {"src": self.src, "out": out, "only": ["report-en.docx"], "unread": ["legacy-en.msg"],
+                "merge": True, "sources": False}
+        self.srv.request("POST", "/api/run", body=body)
+        job = self.srv.wait_job()
+        self.assertEqual(job["rc"], 0, job["output"])
+        self.assertEqual(self.zips(out), {})
+        self.assertFalse(job["params"]["sources"])
 
     def test_run_all_in_batches(self):
         self.srv.request("POST", "/api/scan", body={"src": self.src})
@@ -242,6 +281,8 @@ class WebTest(unittest.TestCase):
         self.assertEqual(job["result"]["failed_n"], 0)
         self.assertIn("Batch report", job["result"]["report"])
         self.assertTrue(os.path.isfile(os.path.join(self.src, "_doc2kb", "src.md")))
+        names = [n for v in self.zips(os.path.join(self.src, "_doc2kb")).values() for n in v]
+        self.assertIn("sources/legacy-en.msg", names)
 
     def test_files_check_names_replaced_md(self):
         out = os.path.join(self.tmp, "out")
@@ -359,6 +400,7 @@ class TaskTest(unittest.TestCase):
         r = self.run_tasks(names=["Atlas"], days=30)
         self.assertEqual((r[0]["rc"], r[0]["first_run"]), (0, True), r)
         self.assertIn("src_", r[0]["last_line"])
+        self.assertIn("_sources_", r[0]["last_line"])
         self.assertEqual(r[0]["log"], os.path.join(self.out, "_watch.log"))
         self.assertTrue(self.tasks()[0]["last_run"])
         r = self.run_tasks(names=["Atlas"], days=30)
@@ -370,6 +412,12 @@ class TaskTest(unittest.TestCase):
         self.assertEqual(r[0]["rc"], 0, r)
         self.assertIn("report-en.docx", r[0]["output"])
         self.assertFalse([n for n in os.listdir(self.out) if n.endswith(".md")])
+
+    def test_source_files_switched_off(self):
+        self.edit(action="add", name="Atlas", src=self.src, out=self.out)
+        r = self.run_tasks(names=["Atlas"], days=30, sources=False)
+        self.assertEqual(r[0]["rc"], 0, r)
+        self.assertEqual([n for n in os.listdir(self.out) if n.endswith(".zip")], [])
 
     def test_missing_source_is_reported_and_others_run(self):
         self.edit(action="add", name="Gone", src=self.src, out=self.out + "1")

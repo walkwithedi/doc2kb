@@ -31,6 +31,7 @@ Used by doc2kb.sh (desktop and cron use); other tools can import it as a library
 
 import argparse
 import bisect
+import csv
 import datetime
 import hashlib
 import io
@@ -216,6 +217,8 @@ LABELS = {
     'pdf_section': ('(PDF has no section information)', '（PDF 无章节信息）'),
     'pdf_images': ('extracted %d embedded images from the PDF (fragments under 8 KB dropped)',
                    'PDF 抽出 %d 张嵌入图片（已过滤小于 8KB 的碎片）'),
+    'pdf_images_listed': ('%d pictures in the PDF, not exported (icons, dividers and repeated logos not counted)',
+                          'PDF 内有 %d 张图片，本次未导出（不计小图标、分隔线与反复出现的标志）'),
     'pdf_images_warn': ('a PDF does not tell where images sit in the text; every image is marked for review. '
                         'Use the original docx/pptx if you have it.',
                         'PDF 路径下无法判断图与正文的位置关系，所有图均标为待人工确认。'
@@ -472,6 +475,36 @@ LABELS.update({
     'rep_volumes': ('Volumes: %d of up to %d documents each\n', '分卷：%d 卷，每卷最多 %d 份文档\n'),
     'rep_resumed': ('Continued an unfinished run: %d batches (%d files) kept\n',
                     '接着上次未完成的运行：沿用 %d 批（%d 个文件）\n'),
+    # source files to keep
+    'src_suffix': ('sources', '原文件'),
+    'src_folder': ('sources', '原文件'),
+    'src_list': ('list.csv', '清单.csv'),
+    'src_head': ('No.|File in the zip|Markdown file|Document in it|Source path|Code|Reason|Pictures|'
+                 'Last modified|Size (bytes)|SHA-256|Note',
+                 '序号|包内文件|对应md|md内文档|原始路径|原因代码|收集原因|图片数|文档最后修改|大小（字节）|SHA-256|说明'),
+    'src_why_sep': ('; ', '；'),
+    'src_why_pictures': ('%d pictures not turned into text', '%d 张图片没有转成文字'),
+    'src_why_drawing': ('%d pages or sheets with drawn shapes or charts', '%d 处用形状画的图或图表'),
+    'src_why_scan': ('a PDF with almost no text, probably a scan', 'PDF 几乎没有文字，可能是扫描件'),
+    'src_why_attachment': ('attachments not converted: %s', '附件没有转成功：%s'),
+    'src_why_cut': ('a sheet has more rows than the limit; the rest was left out', '表格超过行数上限，后面的行没有转'),
+    'src_why_failed': ('conversion failed: %s', '转换失败：%s'),
+    'src_why_format': ('a format the tool cannot read', '工具读不了这种格式'),
+    'src_why_unknown': ('its pictures could not be checked', '无法检查是否有图片'),
+    'src_same_text': ('same text as %s, other pictures', '文字与 %s 相同，图片不同'),
+    'src_packing': ('Collecting source files: %d', '正在归集原文件：%d 个'),
+    'src_no_space': ('not enough disk space', '磁盘空间不足'),
+    'src_at': ('  source files: %s (%d files, %s)', '  原文件归集: %s（%d 个文件，%s）'),
+    'src_failed': ('  source files not packed: %s. The conversion is complete; the next run into this folder '
+                   'packs them.', '  原文件归集失败: %s。转换结果不受影响，下次运行到同一输出目录时会补上。'),
+    'src_missing_n': ('  source files that could not be read: %d (listed in the report)',
+                      '  读不到、没有归集的原文件: %d 个（见汇总报告）'),
+    'rep_src_zip': ('Source files collected (content not all in the Markdown)', '归集的原文件（内容没有全部转成文字）'),
+    'rep_src_note': ('%d files. Each zip holds the files in their source folders and a list naming the md each\n'
+                     'belongs to and why it was taken.\n\n',
+                     '共 %d 个。每个 zip 保持原文件夹结构，并附清单，写明对应的 md 和收集原因。\n\n'),
+    'rep_src_item': ('  • %s\n      %s\n', '  • %s\n      %s\n'),
+    'rep_src_missing': ('  • not read: %s\n      %s\n', '  • 读不到：%s\n      %s\n'),
     # archives
     'arc_bad': ('archive damaged or not readable: %s', '压缩包损坏或无法读取：%s'),
     'arc_unsupported': ('%s archives need a tool outside the standard library; extract it and run again',
@@ -2619,6 +2652,10 @@ def parse_pdf(path, outdir, report, imgdir=None, img_ref='images',
 
     if len(txt.strip()) < 50:
         report.warn(T('pdf_no_text'))
+    if att is not None and att.look is not None:
+        chars = len(re.sub(r'\s+', '', txt))
+        if chars < SRC_PDF_CHARS * max(1, pdf_pages(path)):
+            att.look.few_text = True
 
     img_manifest = []
     if save_images and have('pdfimages'):
@@ -2640,6 +2677,15 @@ def parse_pdf(path, outdir, report, imgdir=None, img_ref='images',
             })
         report.log(T('pdf_images', n))
         report.warn(T('pdf_images_warn'))
+    elif not save_images:
+        # counted all the same, or a PDF full of pictures looks like one without any
+        for n, row in enumerate(pdf_pictures(pdf_image_rows(path) or []), 1):
+            img_manifest.append({
+                'no': n, 'file': 'pdfimg-%03d-%03d.png' % row[:2], 'section': T('pdf_section'),
+                'orphan': True, 'ctx_before': '', 'ctx_after': '',
+            })
+        if img_manifest:
+            report.log(T('pdf_images_listed', len(img_manifest)))
 
     md = '# ' + (display_name or
                  os.path.splitext(os.path.basename(path))[0]) + '\n\n' + txt
@@ -2903,6 +2949,8 @@ def parse_eml(path, outdir, report, inline_excel=True,
             # signature icons and dividers are dropped by pixel size; by byte size only
             # when the size cannot be read
             iw, ih = _image_size(data)
+            if att.look is not None:
+                att.look.add(hashlib.md5(data).hexdigest(), *_pic_size(data))
             if iw and ih:
                 if iw < 150 or ih < 150:
                     continue
@@ -2958,6 +3006,8 @@ def content_fingerprint(md, manifest):
     # in one-file-per-document mode the top heading comes from the file name: location too
     body = re.sub(r'\A#\s+[^\n]*\n', '', body)
     body = re.sub(r'\s+', ' ', body).strip()
+    if not body:
+        return ''       # a scan: no text to compare, and two scans are not the same document
     key = '%s|imgs=%d' % (body, len(manifest or []))
     return hashlib.md5(key.encode('utf-8')).hexdigest()
 
@@ -3373,7 +3423,7 @@ def _scan_dir(root, recursive, since, time_basis, cache):
                        and not d.endswith(OUT_DIR_SUFFIXES)
                        and d != 'images']
         for fn in sorted(filenames):
-            if fn.startswith('.') or fn.startswith('~$'):
+            if fn.startswith('.') or fn.startswith('~$') or SRC_ZIP_RE.search(fn):
                 continue
             ext = os.path.splitext(fn)[1].lower()
             full = os.path.join(dirpath, fn)
@@ -3403,6 +3453,15 @@ def _scan_dir(root, recursive, since, time_basis, cache):
             ok.extend(found)
         if not recursive:
             break
+    if since:
+        # listed whatever their time; it decides whether a run packs them (source files to keep)
+        for it in legacy:
+            try:
+                it['mtime'] = item_modified(it, cache, time_basis, since)[0]
+            except ArchiveError as e:
+                log.debug('%s: %s', it['rel'], e)
+                it['mtime'] = ''
+            it['old'] = bool(it['mtime']) and it['mtime'][:len(since)] < since
     ok.sort(key=lambda x: x['rel'])
     legacy.sort(key=lambda x: x['rel'])
     filtered.sort(key=lambda x: x['rel'])
@@ -3666,10 +3725,12 @@ def expand_archive(outer, rel, cache, keys=(), depth=1):
         ext = os.path.splitext(name)[1].lower()
         sub = archive_kind(name)
         if ext in LEGACY_EXT:
-            legacy.append({'path': outer, 'rel': mrel, 'size': m['size'], 'ext': ext})
+            legacy.append({'path': outer, 'rel': mrel, 'size': m['size'], 'ext': ext,
+                           'arc': (outer, keys + (m['key'],))})
             continue
         if sub == 'other':
-            ok.append(_error_item(mrel, outer, ext, T('arc_unsupported', ext)))
+            ok.append(dict(_error_item(mrel, outer, ext, T('arc_unsupported', ext)),
+                           member=(outer, keys + (m['key'],))))
             continue
         if ext not in SUPPORTED_EXT and sub is None:
             continue
@@ -3685,7 +3746,8 @@ def expand_archive(outer, rel, cache, keys=(), depth=1):
             continue
         if sub:
             if depth >= ARC_MAX_DEPTH:
-                ok.append(_error_item(mrel, outer, ext, T('arc_deep', ARC_MAX_DEPTH)))
+                ok.append(dict(_error_item(mrel, outer, ext, T('arc_deep', ARC_MAX_DEPTH)),
+                               member=(outer, keys + (m['key'],))))
                 continue
             o, l = expand_archive(outer, mrel, cache, keys + (m['key'],), depth + 1)
             ok.extend(o)
@@ -3830,7 +3892,7 @@ class AttachCtx:
     the id counter and the separate files are shared by all levels."""
 
     def __init__(self, md_dir, doc_base, report, enabled=True, max_chars=ATT_MAX_CHARS,
-                 depth=0, shared=None, doc_name=None, subdir=''):
+                 depth=0, shared=None, doc_name=None, subdir='', look=None):
         self.md_dir = md_dir
         self.doc_base = doc_base            # output name stem: separate files start with it
         self.doc_name = doc_name or doc_base    # source file name, for their header
@@ -3842,12 +3904,19 @@ class AttachCtx:
         self.max_chars = ATT_MAX_CHARS if max_chars is None else max(0, int(max_chars))
         self.depth = depth
         self.shared = shared if shared is not None else {'seen': {}, 'n': 0, 'files': []}
+        # a Visuals to fill with what the text does not show, or None
+        self.look = look
 
     def child(self):
         c = AttachCtx(self.md_dir, self.doc_base, self.report, self.enabled, self.max_chars,
-                      self.depth + 1, self.shared, self.doc_name)
+                      self.depth + 1, self.shared, self.doc_name, look=self.look)
         c.link_dir = self.link_dir
         return c
+
+    def unread(self, name):
+        """Note an attachment whose content did not reach the text."""
+        if self.look is not None and not name.lower().endswith(SRC_IGNORED_ATT):
+            self.look.unread.append(name)
 
     def next_id(self):
         self.shared['n'] += 1
@@ -3875,12 +3944,15 @@ class AttachList:
         if size is None:
             size = len(raw) if raw is not None else 0
         if not ctx.enabled:
+            ctx.unread(name)
             self._row(name, size, _att_ext_kind(name), T('att_r_off'))
             return ''
         if size > ATT_MAX_BYTES:
+            ctx.unread(name)
             self._row(name, size, _att_ext_kind(name), T('att_r_big', human_size(ATT_MAX_BYTES)))
             return T('emb_gap', name, T('att_r_big', human_size(ATT_MAX_BYTES)))
         if ctx.depth >= ATT_MAX_DEPTH:
+            ctx.unread(name)
             ctx.report.warn(T('att_depth_warn', name, ATT_MAX_DEPTH))
             self._row(name, size, _att_ext_kind(name), T('att_r_depth', ATT_MAX_DEPTH))
             return T('emb_gap', name, T('att_r_depth', ATT_MAX_DEPTH))
@@ -3888,10 +3960,12 @@ class AttachList:
             kind, shown, text, n_imgs = _att_convert(ctx, name, raw, ole)
         except AttachSkip as e:
             # a type this tool does not read at all: listed, no gap note in mail
+            ctx.unread(name)
             self._row(name, size, e.kind, T('att_r_failed', e.reason))
             return '' if mail else T('emb_gap', name, e.reason)
         except Exception as e:
             reason = str(e)[:160] or e.__class__.__name__
+            ctx.unread(name)
             ctx.report.warn(T('att_failed_warn', name, reason))
             log.debug('attachment %s failed', name, exc_info=True)
             self._row(name, size, _att_ext_kind(name), T('att_r_failed', reason))
@@ -4112,12 +4186,26 @@ def _att_convert(ctx, name, raw, ole):
     raise AttachSkip(_att_ext_kind(name), T('att_unsupported'))
 
 
+def _look_attachment(ctx, look):
+    """Add the pictures and drawings of an attachment to those of its document."""
+    if ctx.look is None:
+        return
+    v = Visuals()
+    try:
+        look(v)
+    except Exception as e:
+        log.debug('pictures of an attachment not checked: %s', e, exc_info=True)
+        v.unknown = True
+    ctx.look.merge(v)
+
+
 def _att_convert_ole(ctx, name, ole):
     if ole.exists('\x01Ole10Native'):
         label, body = _ole10native(ole.stream('\x01Ole10Native'))
         return _att_convert(ctx, label or name, body, None)
     if ole.exists('Package'):
         return _att_convert(ctx, name, ole.stream('Package'), None)
+    _look_attachment(ctx, lambda v: _look_ole(ole, v))
     if ole.exists('WordDocument'):
         return 'doc', name, doc_markdown(ole, ctx.report, att=ctx.child()), 0
     if ole.exists('Workbook') or ole.exists('Book'):
@@ -4143,6 +4231,7 @@ def _att_convert_file(ctx, name, raw, ext):
         md, manifest = convert(path, ext, tmp, ctx.report, inline_excel=ctx.enabled,
                                imgdir=os.path.join(tmp, 'images'), save_images=False,
                                att=ctx.child(), display_name=os.path.splitext(name)[0])
+        _look_attachment(ctx, lambda v: look_file(path, ext, v))
         return ext.lstrip('.'), name, md, len(manifest or [])
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -4160,6 +4249,7 @@ def _att_convert_zip(ctx, name, raw):
             if not mname or _member_hidden(mname):
                 continue
             if info.flag_bits & 0x1:
+                ctx.unread(mname)
                 sub._row(mname, info.file_size, _att_ext_kind(mname), T('att_r_failed', T('arc_encrypted')))
                 continue
             if info.file_size > ATT_MAX_BYTES:
@@ -4211,6 +4301,7 @@ def att_pdf(ctx, path, al):
         return ''
     if not have('pdfdetach'):
         ctx.report.warn(T('att_no_pdfdetach'))
+        ctx.unread(T('att_pdf_files'))
         al._row(T('att_pdf_files'), 0, 'pdf', T('att_r_failed', T('att_no_pdfdetach_short')))
         return T('emb_gap', T('att_pdf_files'), T('att_no_pdfdetach_short'))
     tmp = tempfile.mkdtemp(prefix='doc2kb-pdfatt-')
@@ -4453,7 +4544,8 @@ def process_one(src, md_dir, report, args, img_root=None, rel_dir='',
     att = AttachCtx(md_dir, base, report, enabled=not getattr(args, 'no_inline', False),
                     max_chars=getattr(args, 'attach_max_chars', None),
                     doc_name=fs_text(os.path.basename(src)),
-                    subdir=getattr(args, 'att_subdir', '') or '')
+                    subdir=getattr(args, 'att_subdir', '') or '',
+                    look=Visuals() if getattr(args, 'collect_sources', False) else None)
     stat['att_files'] = att.shared['files']
     try:
         md, manifest = convert(src, ext, md_dir, report,
@@ -4496,6 +4588,11 @@ def process_one(src, md_dir, report, args, img_root=None, rel_dir='',
     stat['orphans'] = sum(1 for m in manifest if m['orphan'])
     stat['tables'] = len(re.findall(r'^\|[\s\-|]+\|$', md, re.M))
     stat['gaps'] = count_gaps(md)
+    if att.look is not None:
+        if ext != '.eml':           # a mail's pictures were noted while it was read
+            look_file(src, ext, att.look)
+        stat['left_out'] = left_out(stat, md, att.look)
+        stat['visual'] = att.look.signature()
 
     report.log('')
     report.log(T('log_chars', stat['chars']))
@@ -4508,6 +4605,599 @@ def process_one(src, md_dir, report, args, img_root=None, rel_dir='',
                             imgdir=imgdir, sheetdir=imgdir)
 
     return stat, md, manifest
+
+
+# ================================================================ source files to keep
+
+# A document whose content did not all reach the Markdown (pictures, drawings, scans, attachments
+# that could not be read, failures, unreadable formats) is packed as it is, with a list that says
+# which md it belongs to and why it was taken.
+
+SRC_ZIP_RE = re.compile(r'_(?:sources|原文件)_\d{8}-\d{4}(?:_\d+)?(?:-\d+)?\.zip$')     # the walk skips them
+SRC_ZIP_MAX = 1000 * 1024 * 1024    # source bytes in one zip; more makes further zips
+SRC_SMALL = 120                     # a picture smaller than this both ways is an icon
+SRC_LINE = 16                       # a picture this thin is a divider
+SRC_REPEAT = 3                      # a picture placed this often in one document is a logo or background
+SRC_SHAPES = 3                      # this many drawn shapes on one page or sheet make a drawing
+SRC_PDF_CHARS = 50                  # fewer characters per page: probably a scan
+SRC_PENDING = '.doc2kb_sources_pending'     # in the output folder: files still to be packed
+SRC_DONE = '.doc2kb_watch_sources'          # incremental runs: what was packed before
+SRC_STORED = ('.docx', '.pptx', '.xlsx', '.xlsm', '.7z', '.rar') + ZIP_EXT + TAR_EXT
+SRC_IGNORED_ATT = ('.p7s', '.vcf')          # a mail's signature or business card holds no content
+
+
+class Visuals:
+    """What a document shows that its text does not: pictures and drawings, attachments included."""
+
+    def __init__(self):
+        self.pics = {}          # key -> [width, height, places]; 0 x 0: size unknown
+        self.drawings = 0
+        self.unknown = False    # the pictures could not be checked
+        self.few_text = False   # a PDF with almost no text
+        self.unread = []        # attachments that were not converted
+
+    def add(self, key, width, height, places=1):
+        p = self.pics.setdefault(key, [width, height, 0])
+        p[2] += places
+
+    def merge(self, other):
+        for key, (w, h, n) in other.pics.items():
+            if other.counts(w, h, n):
+                self.pics.setdefault('a:' + key, [w, h, 1])
+        self.drawings += other.drawings
+        self.unknown = self.unknown or other.unknown
+        self.few_text = self.few_text or other.few_text
+
+    @staticmethod
+    def counts(w, h, places):
+        if places >= SRC_REPEAT:
+            return False
+        if not w or not h:
+            return True         # size unknown: better one file too many
+        return not (w < SRC_SMALL and h < SRC_SMALL) and min(w, h) >= SRC_LINE
+
+    def shown(self):
+        return sorted(k for k, (w, h, n) in self.pics.items() if self.counts(w, h, n))
+
+    def signature(self):
+        """Tells copies with the same text but other pictures apart."""
+        return hashlib.md5(('%s|%d' % ('|'.join(self.shown()), self.drawings)).encode('utf-8')).hexdigest()
+
+
+def _pic_size(data):
+    """Pixel size of a picture; adds BMP and EMF to _image_size(). (0, 0) when unknown."""
+    w, h = _image_size(data)
+    if w and h:
+        return w, h
+    try:
+        if data[:2] == b'BM' and len(data) > 26:
+            w, h = struct.unpack_from('<ii', data, 18)
+            return abs(w), abs(h)
+        if data[:4] == b'\x01\0\0\0' and data[40:44] == b' EMF':
+            left, top, right, bottom = struct.unpack_from('<4i', data, 8)
+            return max(0, right - left), max(0, bottom - top)
+    except struct.error:
+        pass  # truncated header: size unknown
+    return 0, 0
+
+
+def _local(tag):
+    return tag.rsplit('}', 1)[-1] if isinstance(tag, str) else ''
+
+
+def _look_part(root, pics):
+    """Pictures and drawings in one XML part. Appends the rIds of placed pictures to pics;
+    returns whether shapes, connectors, a chart or a SmartArt make a drawing."""
+    shapes = links = charts = 0
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        if node.tag == MC_FALLBACK:
+            continue
+        name = _local(node.tag)
+        if name in ('object', 'oleObj'):
+            continue        # the preview picture of an embedded object, which is converted itself
+        if name == 'blip':
+            pics.append(node.get('{%s}embed' % NS['r']))
+        elif name == 'imagedata':
+            pics.append(node.get('{%s}id' % NS['r']))
+        elif name == 'graphicData':
+            uri = node.get('uri') or ''
+            if '/chart' in uri or '/diagram' in uri:
+                charts += 1
+        elif name in ('sp', 'wsp', 'cxnSp'):
+            own = [n for n in node.iter() if n is node or _local(n.tag) in (
+                'ph', 'cNvSpPr', 'cNvCnPr', 'stCxn', 'endCxn', 'headEnd', 'tailEnd')]
+            tags = {_local(n.tag) for n in own}
+            arrow = any(_local(n.tag) in ('headEnd', 'tailEnd') and (n.get('type') or 'none') != 'none' for n in own)
+            if arrow or 'stCxn' in tags or 'endCxn' in tags:
+                links += 1
+            elif 'ph' not in tags and not any(
+                    _local(n.tag) == 'cNvSpPr' and n.get('txBox') in ('1', 'true') for n in own):
+                shapes += 1
+        elif '{%s}' % NS['v'] in str(node.tag):
+            if name in ('line', 'polyline', 'rect', 'roundrect', 'oval', 'arc', 'curve'):
+                shapes += 1
+            elif name == 'shape' and not (node.get('type') or '').endswith(('_t202', '_t75')) and \
+                    not any(_local(n.tag) == 'imagedata' for n in node.iter()):
+                shapes += 1
+        stack.extend(reversed(list(node)))
+    return bool(links or charts or shapes >= SRC_SHAPES)
+
+
+LOOK_PARTS = {
+    '.docx': r'word/document\.xml$',
+    '.pptx': r'ppt/slides/slide\d+\.xml$',
+    '.xlsx': r'xl/(drawings/drawing\d+|cellimages)\.xml$',
+    '.vsdx': r'visio/(pages/page|masters/master)\d+\.xml$',
+}
+
+
+def _look_ooxml(path, ext, v):
+    kind = '.xlsx' if ext == '.xlsm' else '.vsdx' if ext in VSDX_EXT else ext
+    with zipfile.ZipFile(path) as zf:
+        names = set(zf.namelist())
+        keys = {}               # part name -> (hash, width, height)
+
+        def place(src):
+            if src not in names:
+                return
+            if src not in keys:
+                data = zf.read(src)
+                keys[src] = (hashlib.md5(data).hexdigest(),) + _pic_size(data)
+            v.add(*keys[src])
+
+        for part in sorted(n for n in names if re.match(LOOK_PARTS[kind], n)):
+            base = posixpath.dirname(part)
+            relp = posixpath.join(base, '_rels', posixpath.basename(part) + '.rels')
+            rels = {r.get('Id'): r.get('Target') or '' for r in ET.fromstring(zf.read(relp))} \
+                if relp in names else {}
+            if kind == '.vsdx':
+                if '/pages/' in part:
+                    v.drawings += 1
+                for target in rels.values():
+                    if target.lower().endswith(VSD_IMG_EXT):
+                        place(resolve_part(base, target))
+                continue
+            pics = []
+            if _look_part(ET.fromstring(zf.read(part)), pics):
+                v.drawings += 1
+            for rid in pics:
+                target = rels.get(rid) or ''
+                src = resolve_part(base, target) if target else ''
+                place(src if src in names else target)
+        # pictures inside cells
+        rich = 'xl/richData/_rels/richValueRel.xml.rels'
+        if kind == '.xlsx' and rich in names:
+            for r in ET.fromstring(zf.read(rich)):
+                place(resolve_part('xl/richData', r.get('Target') or ''))
+
+
+# the record header of a stored picture (instance, type): metafiles, JPEG, PNG, DIB, TIFF
+_BLIP_RE = re.compile(b'(?:([\x40\x50]\x3d\x1a\xf0)|([\x60\x70]\x21\x1b\xf0)|([\x20\x30]\x54\x1c\xf0)|'
+                      b'([\xa0\xb0\x20\x30][\x46\x6e]\x1d\xf0)|([\x00\x10]\x6e\x1e\xf0)|'
+                      b'([\x80\x90]\x7a\x1f\xf0)|([\x40\x50]\x6e\\x29\xf0))(....)', re.S)  # sensitive-scan: ignore
+_SHAPE_RE = re.compile(b'(..)\x0a\xf0\x08\0\0\0....(....)', re.S)
+# shape types that are no drawing: picture frame, text box, form control, WordArt
+_NO_SHAPE = {0, 75, 201, 202} | set(range(136, 176))
+
+
+def _drawn_shape(kind, flags):
+    # group, patriarch, deleted, embedded object, background
+    return kind not in _NO_SHAPE and not flags & (0x1 | 0x4 | 0x8 | 0x10 | 0x400)
+
+
+def _look_blips(data, v):
+    for m in _BLIP_RE.finditer(data):
+        size = struct.unpack('<I', m.group(8))[0]
+        if not 16 < size <= len(data):
+            continue
+        body = data[m.end():m.end() + min(size, 65536)]
+        w = h = 0
+        if m.group(1) or m.group(2) or m.group(3):
+            # a metafile: one or two 16-byte ids, the size, the bounds, then its extent in EMU
+            two = m.group(0)[0] & 0x10
+            pos = 16 * (2 if two else 1) + 20
+            if len(body) >= pos + 8:
+                cx, cy = struct.unpack_from('<ii', body, pos)
+                w, h = max(0, cx) // 9525, max(0, cy) // 9525
+        else:
+            for sig in (b'\x89PNG\r\n\x1a\n', b'\xff\xd8\xff'):
+                i = body.find(sig, 0, 80)
+                if i >= 0:
+                    w, h = _image_size(body[i:])
+                    break
+        v.add('%s-%d' % (hashlib.md5(body).hexdigest(), size), w, h)
+
+
+def _look_ole(ole, v):
+    """A legacy Word, Excel or PowerPoint file."""
+    if ole.exists('PowerPoint Document'):
+        if ole.exists('Pictures'):
+            _look_blips(ole.stream('Pictures'), v)
+        data = ole.stream('PowerPoint Document')
+
+        def shapes(a, b, depth=0):
+            n = 0
+            for rt, _, s, e, cont in _ppt_records(data, a, b):
+                if rt == 0xF004:            # one shape
+                    found, own = None, True
+                    for art, inst, s2, e2, _c in _ppt_records(data, s, e):
+                        if art == 0xF00A and e2 - s2 >= 8:
+                            found = _drawn_shape(inst, struct.unpack_from('<I', data, s2 + 4)[0])
+                        elif art == 0xF011:     # client data: a placeholder is no drawing
+                            own = not any(x[0] == 0x0BC3 for x in _ppt_records(data, s2, e2))
+                    n += bool(found and own)
+                elif cont and depth < 30:
+                    n += shapes(s, e, depth + 1)
+            return n
+
+        for rt, _, s, e, cont in _ppt_records(data, 0, len(data)):
+            if rt == PPT_SLIDE and cont and shapes(s, e) >= SRC_SHAPES:
+                v.drawings += 1
+        return
+    book = next((s for s in ('Workbook', 'Book') if ole.exists(s)), None)
+    streams = [book] if book else ['Data', 'WordDocument', '0Table', '1Table']
+    n = 0
+    for name in streams:
+        if not ole.exists(name):
+            continue
+        data = ole.stream(name)
+        _look_blips(data, v)
+        n += sum(1 for m in _SHAPE_RE.finditer(data)
+                 if m.group(1)[0] & 0xF == 2 and
+                 _drawn_shape(struct.unpack('<H', m.group(1))[0] >> 4, struct.unpack('<I', m.group(2))[0]))
+        if book and b'\x09\x08\x10\0\0\x06\x20\0' in data:      # a chart inside the workbook
+            n = max(n, SRC_SHAPES)
+    if n >= SRC_SHAPES:
+        v.drawings += 1
+
+
+def pdf_image_rows(path):
+    """The pictures of a PDF from pdfimages -list: [(page, number, width, height, object, size)];
+    masks left out. None when they cannot be listed."""
+    if not have('pdfimages'):
+        return None
+    try:
+        got = subprocess.run(['pdfimages', '-list', path], capture_output=True, timeout=300)
+    except (OSError, subprocess.SubprocessError) as e:
+        log.debug('pdfimages -list %s: %s', fs_text(path), e)
+        return None
+    if got.returncode != 0:
+        return None
+    rows = []
+    for ln in got.stdout.decode('utf-8', 'replace').splitlines():
+        m = re.match(r'\s*(\d+)\s+(\d+)\s+(\w+)\s+(\d+)\s+(\d+)\s', ln)
+        if not m or m.group(3) not in ('image', 'stencil'):
+            continue
+        parts = ln.split()
+        inline = '[inline]' in ln
+        obj = 'inline-%s-%s' % (m.group(1), m.group(2)) if inline or len(parts) < 12 else '-'.join(parts[10:12])
+        rows.append((int(m.group(1)), int(m.group(2)), int(m.group(4)), int(m.group(5)), obj, parts[-2]))
+    return rows
+
+
+def pdf_pictures(rows):
+    """The rows that show something: no icons, dividers or logos repeated on the pages. A picture
+    some programs cut into thin strips counts once per page."""
+    places = {}
+    for r in rows:
+        places[r[4]] = places.get(r[4], 0) + 1
+    strips, out = {}, []
+    for r in rows:
+        page, _, w, h, obj, _ = r
+        if min(w, h) < SRC_LINE and max(w, h) >= SRC_SMALL and places[obj] < SRC_REPEAT:
+            strips.setdefault((page, max(w, h)), []).append(r)
+        elif Visuals.counts(w, h, places[obj]):
+            out.append(r)
+    out += [g[0] for g in strips.values() if len(g) >= 5]
+    return sorted(set(out))
+
+
+def look_file(path, ext, v):
+    """Fill v with the pictures and drawings of a document. A file that cannot be checked is
+    marked unknown."""
+    try:
+        if ext in ('.docx', '.pptx', '.xlsx', '.xlsm') + VSDX_EXT:
+            _look_ooxml(path, ext, v)
+        elif ext in ('.doc', '.xls', '.ppt'):
+            with open(path, 'rb') as f:
+                _look_ole(OleFile(f.read()), v)
+        elif ext == '.pdf':
+            rows = pdf_image_rows(path)
+            if rows is None:
+                v.unknown = True
+            for page, num, w, h, obj, size in pdf_pictures(rows or []):
+                v.add('%dx%d-%s-%d-%d' % (w, h, size, page, num), 0, 0)
+    except Exception as e:
+        log.debug('pictures of %s not checked: %s', fs_text(path), e, exc_info=True)
+        v.unknown = True
+
+
+def left_out(stat, md, v):
+    """Why a document is worth keeping as it is: [[code, detail]], empty when its text has it all."""
+    if stat['status'] == FAILED:
+        return [['failed', stat['note']]]
+    out = []
+    n = len(v.shown())
+    if n:
+        out.append(['pictures', n])
+    if v.drawings:
+        out.append(['drawing', v.drawings])
+    if v.few_text:
+        out.append(['scan', ''])
+    if v.unread or stat['gaps']:
+        out.append(['attachment', T('list_sep').join(v.unread[:20])])
+    if any(x.split('%')[0] in md for x in both('xlsx_truncated_row')):
+        out.append(['cut', ''])
+    if v.unknown:
+        out.append(['unknown', ''])
+    return out
+
+
+def src_item(it, outer_rel):
+    """How a scan item is taken from the disk: a file, a member of an archive, or, when the member
+    cannot be read, the whole archive."""
+    arc = it.get('arc') or it.get('member')
+    return {'path': it['path'], 'arc': [arc[0], list(arc[1])] if arc else None, 'outer': outer_rel}
+
+
+def src_reason(why):
+    return T('src_why_sep').join(
+        T('src_why_' + code) % detail if '%' in T('src_why_' + code) else T('src_why_' + code)
+        for code, detail in why)
+
+
+def _src_arc_name(rel, used):
+    """The path in the zip: the source folders kept, names every system can unpack, no clash."""
+    parts = [re.sub(r'[<>:"|?*\x00-\x1f]', '_', p) for p in rel.replace('\\', '/').split('/')
+             if p not in ('', '.', '..')]
+    name = '/'.join([T('src_folder')] + parts)
+    stem, ext = os.path.splitext(name)
+    n = 1
+    while name.casefold() in used:
+        n += 1
+        name = '%s_%d%s' % (stem, n, ext)
+    used.add(name.casefold())
+    d = posixpath.dirname(name)
+    while d:                    # a file must not take the name of a folder in the zip
+        used.add(d.casefold())
+        d = posixpath.dirname(d)
+    return name
+
+
+def load_pending(md_dir):
+    """Rows of an earlier run whose files were not packed (cancelled, or the disk was full)."""
+    rows = []
+    try:
+        with open(os.path.join(md_dir, SRC_PENDING), encoding='utf-8') as f:
+            for ln in f:
+                try:
+                    r = json.loads(ln)
+                    if r['rel'] and r['item']['path']:
+                        rows.append(r)
+                except (ValueError, KeyError, TypeError):
+                    continue        # a line cut off by a cancelled run
+    except OSError:
+        pass  # nothing left over
+    return rows
+
+
+def add_pending(md_dir, rows, mode='a'):
+    try:
+        with open(os.path.join(md_dir, SRC_PENDING), mode, encoding='utf-8', errors='replace') as f:
+            for r in rows:
+                f.write(json.dumps(r, ensure_ascii=False) + '\n')
+    except OSError as e:
+        log.warning('cannot write %s: %s', SRC_PENDING, e)
+
+
+def load_src_done(path):
+    """{SHA-256: md} of the source files packed by earlier incremental runs."""
+    out = {}
+    try:
+        with open(path, encoding='utf-8', errors='replace') as f:
+            for ln in f:
+                p = ln.rstrip('\n').split('\t')
+                if len(p) >= 2 and (p[1] or p[0] not in out):
+                    out[p[0]] = p[1]
+    except OSError:
+        pass  # first run
+    return out
+
+
+class SourcePacker:
+    """Writes the zips. Files go into <name>.zip, or <name>-01.zip, -02.zip, ... when they are more
+    than SRC_ZIP_MAX together; every zip has its own list and opens on its own. Nothing has its
+    final name before all are complete."""
+
+    def __init__(self, folder, name):
+        self.folder, self.name = folder, name
+        self.parts = []         # (temporary path, files)
+        self.zf = None
+        self.size = 0
+
+    def _open(self):
+        self.tmp = os.path.join(self.folder, '.%s-%d.part' % (self.name, len(self.parts) + 1))
+        self.parts.append([self.tmp, 0])
+        self.zf = zipfile.ZipFile(self.tmp, 'w', zipfile.ZIP_DEFLATED, allowZip64=True)
+        self.rows, self.used, self.whole, self.size = [], {T('src_list').casefold()}, {}, 0
+
+    def add(self, src, rel, row, digest, size, key):
+        """key: the file on disk or the archive member; a file several rows need goes in once."""
+        if self.zf and key in self.whole:
+            self.rows.append((self.whole[key], row, digest, size))
+            return
+        if self.zf and self.size and self.size + size > SRC_ZIP_MAX:
+            self._close()
+        if not self.zf:
+            self._open()
+        name = _src_arc_name(rel, self.used)
+        t = datetime.datetime.fromtimestamp(max(os.path.getmtime(src), 315619200))
+        info = zipfile.ZipInfo(name, (min(max(t.year, 1980), 2107),) + t.timetuple()[1:6])
+        info.compress_type = zipfile.ZIP_STORED if src.lower().endswith(SRC_STORED) else zipfile.ZIP_DEFLATED
+        info.external_attr = 0o100644 << 16
+        with open(src, 'rb') as f, self.zf.open(info, 'w', force_zip64=size >= 1 << 31) as g:
+            shutil.copyfileobj(f, g, 1024 * 1024)
+        self.whole[key] = name
+        self.size += size
+        self.parts[-1][1] += 1
+        self.rows.append((name, row, digest, size))
+
+    def _close(self):
+        buf = io.StringIO()
+        w = csv.writer(buf, lineterminator='\r\n')
+        w.writerow(T('src_head').split('|'))
+        for i, (name, r, digest, size) in enumerate(self.rows, 1):
+            w.writerow([i, name, r['md'], r['title'], r['rel'], ';'.join(c for c, _ in r['why']),
+                        src_reason(r['why']), sum(d for c, d in r['why'] if c == 'pictures'),
+                        r['mtime'], size, digest, r.get('note', '')])
+        self.zf.writestr(T('src_list'), '\ufeff' + buf.getvalue())
+        self.zf.close()
+        self.zf = None
+
+    def finish(self):
+        """Give the zips their names; returns [(name, files, bytes)]."""
+        if self.zf:
+            self._close()
+        base, n = self.name, 1
+        while any(x == base + '.zip' or re.match(re.escape(base) + r'-\d+\.zip$', x)
+                  for x in os.listdir(self.folder)):
+            n += 1
+            base = '%s_%d' % (self.name, n)
+        out = []
+        for name, (tmp, files) in zip(volume_names(base, len(self.parts)), self.parts):
+            os.replace(tmp, os.path.join(self.folder, name + '.zip'))
+            out.append((name + '.zip', files, os.path.getsize(os.path.join(self.folder, name + '.zip'))))
+        return out
+
+    def abort(self):
+        try:
+            if self.zf:
+                self.zf.close()
+        except (OSError, ValueError):
+            pass  # the disk is full; the file is removed below
+        for tmp, _ in self.parts:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass  # renamed or never written
+
+
+def pack_sources(rows, md_dir, out_name, cache, done_path=None, seen=()):
+    """Pack the source files of rows into md_dir, with those an earlier run left over (not the ones in
+    seen: this run looked at them again). Never raises for a file or disk problem: the
+    conversion is done and stays. Returns {'zips', 'files', 'missing', 'error', 'rows'}."""
+    res = {'zips': [], 'files': 0, 'missing': [], 'error': '', 'rows': []}
+    now = {r['rel'] for r in rows} | set(seen)
+    rows = rows + [r for r in load_pending(md_dir) if r['rel'] not in now]
+    if not rows:
+        return res
+    print(T('src_packing', len(rows)), flush=True)
+    done = load_src_done(done_path) if done_path else {}
+    name = '%s_%s_%s' % (out_name, T('src_suffix'), datetime.datetime.now().strftime('%Y%m%d-%H%M'))
+    pk = SourcePacker(md_dir, name)
+    whole = {r['item']['path'] for r in rows if not r['item']['arc'] and r['rel'] != r['item']['outer']}
+    new_done = []
+    try:
+        for i, r in enumerate(rows, 1):
+            print('SOURCES\t%d\t%d' % (i, len(rows)), flush=True)
+            it = r['item']
+            src, rel, key = it['path'], r['rel'], it['path']
+            if it['arc'] and it['path'] not in whole:
+                try:
+                    src = cache.local(it['arc'][0], tuple(it['arc'][1]))
+                    key = '%s\n%s' % (it['path'], '\n'.join(it['arc'][1]))
+                except ArchiveError as e:
+                    log.debug('%s: %s; the whole archive is taken', rel, e)
+            if key == it['path']:
+                rel = it['outer']
+            try:
+                digest = sha256_file(src)
+                size = os.path.getsize(src)
+            except OSError as e:
+                res['missing'].append((r['rel'], str(e)))
+                continue
+            if digest in done and (done[digest] or not r['md']):
+                log.debug('%s was packed by an earlier run', r['rel'])
+                continue
+            if shutil.disk_usage(md_dir).free < size + 16 * 1024 * 1024:
+                raise OSError(T('src_no_space'))
+            pk.add(src, rel, r, digest, size, key)
+            new_done.append((digest, r['md'], r['rel']))
+            res['rows'].append(r)
+        res['zips'] = pk.finish()
+    except (OSError, ValueError, RuntimeError, zipfile.LargeZipFile) as e:
+        log.debug('source files not packed', exc_info=True)
+        pk.abort()
+        add_pending(md_dir, rows, 'w')
+        res.update(error=str(e) or e.__class__.__name__, rows=[], zips=[])
+        return res
+    except BaseException:       # cancelled
+        pk.abort()
+        add_pending(md_dir, rows, 'w')
+        raise
+    res['files'] = sum(z[1] for z in res['zips'])
+    try:
+        os.remove(os.path.join(md_dir, SRC_PENDING))
+    except OSError:
+        pass  # there was none
+    if done_path and new_done:
+        try:
+            with open(done_path, 'a', encoding='utf-8', errors='replace') as f:
+                for row in new_done:
+                    f.write('\t'.join(row) + '\n')
+        except OSError as e:
+            log.warning('cannot write %s: %s', done_path, e)
+    return res
+
+
+def source_rows(entries, dup_groups, moved, legacy, md_of, item_of, outer_rel):
+    """The rows for pack_sources(). entries: this run's documents after duplicate removal; md_of(rel):
+    the md holding a document; item_of: scan items by relative path; outer_rel(item): the path of
+    the file on disk the item is, or lies in. Copies left out for their text are taken when they
+    show other pictures than the copy kept."""
+    rows = []
+
+    def row(rel, md, title, why, mtime='', note=''):
+        it = item_of.get(rel)
+        if it:
+            rows.append({'rel': rel, 'md': md, 'title': title, 'why': why, 'mtime': mtime, 'note': note,
+                         'item': src_item(it, outer_rel(it))})
+
+    def stem(e):
+        return os.path.splitext(e['stat']['md'])[0]
+
+    for e in entries:
+        st = e['stat']
+        if st['status'] == FAILED:
+            bad = (item_of.get(e['rel']) or {}).get('ext') in OTHER_ARCHIVE_EXT
+            row(e['rel'], '', '', [['format', '']] if bad else [['failed', st['note']]])
+        elif st['status'] == OK and st.get('left_out'):
+            row(e['rel'], md_of(e['rel']) or st['md'], stem(e), st['left_out'], st['doc_mtime'])
+    known = {m['rel']: m['kb_file'] for m in moved}
+    for g in dup_groups:
+        k, seen = g['keeper'], {g['keeper']['stat'].get('visual')}
+        for o in g['others']:
+            st = o['stat']
+            if st.get('left_out') and st.get('visual') not in seen:
+                seen.add(st['visual'])
+                row(o['rel'], known.get(k['rel']) or md_of(k['rel']) or k['stat']['md'], stem(k),
+                    st['left_out'], st['doc_mtime'], T('src_same_text', k['rel']))
+    for it in legacy:
+        if not it.get('old'):
+            row(it['rel'], '', '', [['format', '']], it.get('mtime', ''))
+    return rows
+
+
+def print_sources(res):
+    """The lines about the source files in the summary of a run."""
+    if res['error']:
+        print(T('src_failed', res['error']))
+    for name, files, size in res['zips']:
+        print(T('src_at', name, files, human_size(size)))
+    if res['missing']:
+        print(T('src_missing_n', len(res['missing'])))
 
 
 # ================================================================ index
@@ -4712,7 +5402,7 @@ def write_manifest_all(entries, md_dir, images_saved=True):
 
 def write_batch_report(entries, md_dir, ts, src_root, skipped, legacy,
                        filtered=None, since=None, dup_groups=None,
-                       moved=None, resumed=None, volumes=None):
+                       moved=None, resumed=None, volumes=None, sources=None):
     """The batch report. resumed: (batches, files) kept from an unfinished run;
     volumes: (merged files, documents per batch) when there is more than one."""
     path = os.path.join(md_dir, T('report_file'))
@@ -4763,6 +5453,20 @@ def write_batch_report(entries, md_dir, ts, src_root, skipped, legacy,
             f.write(rule + '\n' + T('rep_failed') + '\n' + rule + '\n')
             for e in fail:
                 f.write(T('rep_reason', e['rel'], e['stat']['note']))
+            f.write('\n')
+
+        if sources and (sources['zips'] or sources['error'] or sources['missing']):
+            f.write(rule + '\n' + T('rep_src_zip') + '\n' + rule + '\n')
+            if sources['error']:
+                f.write(T('src_failed', sources['error']) + '\n')
+            else:
+                f.write(T('rep_src_note', sources['files']))
+            for name, n, size in sources['zips']:
+                f.write(T('src_at', name, n, human_size(size)) + '\n')
+            for r in sources['rows']:
+                f.write(T('rep_src_item', r['rel'], src_reason(r['why'])))
+            for rel, why in sources['missing']:
+                f.write(T('rep_src_missing', rel, why))
             f.write('\n')
 
         if skipped:
@@ -5035,6 +5739,7 @@ def _run_batch(args, cache, writer=None):
     if since and not DATE_RE.match(since):
         log.error('%s', T('bad_date', since))
         return 2
+    collect = args.collect_sources = writer is None and not getattr(args, 'no_sources', True)
     files, legacy, filtered = scan_dir(src_root,
                                        recursive=not args.no_recursive,
                                        since=since,
@@ -5048,8 +5753,8 @@ def _run_batch(args, cache, writer=None):
                                         human_size(it['size']),
                                         it.get('mtime', '')))
         for it in legacy:
-            print('LEGACY\t%s\t%s' % (fs_text(it['rel']),
-                                       human_size(it['size'])))
+            print('LEGACY\t%s\t%s\t%s\t%s' % (fs_text(it['rel']), human_size(it['size']),
+                                               it.get('mtime', ''), 'old' if it.get('old') else ''))
         for it in filtered:
             print('FILTERED\t%s\t%s' % (fs_text(it['rel']),
                                          it.get('mtime', '')))
@@ -5066,19 +5771,38 @@ def _run_batch(args, cache, writer=None):
                     wanted.add(ln)
         files = sorted((it for it in files + filtered if it['rel'] in wanted),
                        key=lambda x: x['rel'])
+        for it in legacy:
+            it['old'] = it['rel'] not in wanted
+
+    md_dir = os.path.abspath(args.outdir or os.path.join(src_root, T('out_dir_suffix')))
+    out_name = args.merge_name or safe_name(os.path.basename(src_root))
+    item_of = {it['rel']: it for it in files + legacy}
+    sources = None
+
+    def collect_now(entries, dup_groups, moved, md_of, seen=()):
+        fp = getattr(args, 'fp_db', None)
+        return pack_sources(
+            source_rows(entries, dup_groups, moved, legacy, md_of, item_of,
+                        lambda it: fs_text(os.path.relpath(it['path'], src_root))),
+            md_dir, out_name, cache, os.path.join(md_dir, SRC_DONE) if fp else None, seen)
 
     if not files:
+        if collect and (any(not it.get('old') for it in legacy) or load_pending(md_dir)):
+            # nothing to convert, but files to keep
+            os.makedirs(md_dir, exist_ok=True)
+            sources = collect_now([], [], [], lambda rel: '')
+            print('')
+            print_sources(sources)
+            print_stats(sources=sources['files'], sources_failed=int(bool(sources['error'])))
         if filtered:
             print(T('none_by_date', len(filtered), since))
         else:
             print(T('none_found'))
         return NO_MATCH
 
-    md_dir = os.path.abspath(args.outdir or os.path.join(src_root, T('out_dir_suffix')))
     img_root = os.path.join(md_dir, 'images')
     os.makedirs(md_dir, exist_ok=True)
     merge = getattr(args, 'merge', False)
-    out_name = args.merge_name or safe_name(os.path.basename(src_root))
     args.att_subdir = safe_component(out_name) if merge else ''
 
     ts = datetime.datetime.now().strftime('%Y-%m-%d %H:%M')
@@ -5087,7 +5811,6 @@ def _run_batch(args, cache, writer=None):
     # same names get a number; counted over every file, so names stay stable between runs
     bases = base_names(files)
     by_rel = {it['rel']: b for it, b in zip(files, bases)}
-    item_of = {it['rel']: it for it in files}
 
     def output_exists(it):
         return os.path.exists(os.path.join(md_dir, by_rel[it['rel']] + '.md')) \
@@ -5111,7 +5834,7 @@ def _run_batch(args, cache, writer=None):
                'att_max': getattr(args, 'attach_max_chars', None) or ATT_MAX_CHARS,
                'images': not getattr(args, 'no_images', False),
                'dedup': not getattr(args, 'no_dedup', False),
-               'sheets': bool(getattr(args, 'sheets', False))}
+               'sheets': bool(getattr(args, 'sheets', False)), 'sources': collect}
         if args.force:
             shutil.rmtree(work_dir, ignore_errors=True)
         state = load_state(work_dir)
@@ -5215,14 +5938,19 @@ def _run_batch(args, cache, writer=None):
                     except OSError:
                         pass  # no sidecar: the next run reads the times again
 
+            if collect and not merge and stat.get('left_out'):
+                # a cancelled run leaves this md, which the next run keeps without reading the source
+                add_pending(md_dir, source_rows([{'rel': rel, 'stat': stat}], [], [], [], lambda r: '', item_of,
+                                                lambda x: fs_text(os.path.relpath(x['path'], src_root))))
+            fp = content_fingerprint(md, manifest) if md else ''
             batch_entries.append({
                 'rel': rel, 'stat': stat, 'summary': summary,
                 'headings': headings, 'truncated': truncated,
                 'manifest': manifest if md else [],
                 'img_ref': 'images/' + sub0.replace(os.sep, '/'),
                 'body': md if merge else '',
-                'fingerprint': content_fingerprint(md, manifest) if md else '',
-                'text_fp': text_fingerprint(md) if md else '',
+                'fingerprint': fp,
+                'text_fp': text_fingerprint(md) if fp else '',      # no text: nothing to compare
                 'log': report.lines, 'warnings': report.warnings,
                 'vol': k,
             })
@@ -5271,10 +5999,15 @@ def _run_batch(args, cache, writer=None):
     used = sorted({e['vol'] for e in entries
                    if e.get('vol') and e['stat']['status'] in (OK, SKIPPED)}) if nb > 1 else [1]
     used = used or [1]
-    rp = write_batch_report(entries, md_dir, ts_end, src_root, skipped, legacy,
-                            filtered=filtered, since=since,
-                            dup_groups=dup_groups, moved=moved, resumed=resumed,
-                            volumes=(len(used), size) if (merge or writer) and nb > 1 else None)
+
+    def report_now():
+        return write_batch_report(entries, md_dir, ts_end, src_root, skipped, legacy,
+                                  filtered=filtered, since=since,
+                                  dup_groups=dup_groups, moved=moved, resumed=resumed,
+                                  volumes=(len(used), size) if (merge or writer) and nb > 1 else None,
+                                  sources=sources)
+
+    rp = report_now()
     written = sum(1 for e in entries if e['stat']['status'] in (OK, SKIPPED))
     file_of, finishes, ip, vip = {}, [], None, None
     if merge or writer:
@@ -5326,6 +6059,10 @@ def _run_batch(args, cache, writer=None):
             os.rmdir(os.path.dirname(work_dir))
         except OSError:
             pass  # work folders of other unfinished runs stay
+    if collect:
+        sources = collect_now(entries, dup_groups, moved, lambda r: file_of.get(r, ''),
+                              seen={it['rel'] for it in files if it['rel'] not in skipped})
+        report_now()
 
     ok_n = sum(1 for e in entries if e['stat']['status'] == OK)
     fail_n = sum(1 for e in entries if e['stat']['status'] == FAILED)
@@ -5353,8 +6090,12 @@ def _run_batch(args, cache, writer=None):
         print(T('vol_index_at', os.path.basename(vip)))
     else:
         print(T('merged_at' if merge else 'index_at', os.path.basename(ip)))
+    if sources:
+        print_sources(sources)
     print_stats(new=ok_n, kept=len(skipped), failed=fail_n, legacy=len(legacy),
-                written=written, dup=n_dup, moved=len(moved), chars=tot_c, images=tot_i)
+                written=written, dup=n_dup, moved=len(moved), chars=tot_c, images=tot_i,
+                sources=sources['files'] if sources else 0,
+                sources_failed=int(bool(sources and sources['error'])))
     # failed files, tab-separated, so doc2kb.sh can schedule retries
     for e in entries:
         if e['stat']['status'] == FAILED:
@@ -5375,6 +6116,35 @@ def run_files(args, writer=None):
         cache.cleanup()
 
 
+def _shown_names(paths):
+    """{path: name shown for it}: the file name, or the path below their common folder for files
+    of the same name in different folders."""
+    same = {}
+    for p in dict.fromkeys(os.path.abspath(p) for p in paths):
+        same.setdefault(os.path.basename(p), []).append(p)
+    out = {}
+    for name, group in same.items():
+        top = None
+        if len(group) > 1:
+            try:
+                top = os.path.commonpath([os.path.dirname(p) for p in group])
+            except ValueError:
+                top = ''    # different Windows drives: the whole path
+        for p in group:
+            rel = name if top is None else os.path.relpath(p, top) if top else p.replace(':', '')
+            out[p] = fs_text(rel.replace(os.sep, '/'))
+    return out
+
+
+def _files_sources(args, md_dir, src_root, entries, dup_groups, items, unread, md_of, cache):
+    """pack_sources() for named files."""
+    return pack_sources(
+        source_rows(entries, dup_groups, [], unread, md_of, {it['rel']: it for it in items + unread},
+                    lambda it: args.shown_names[it['path']]),
+        md_dir, args.merge_name or safe_name(os.path.basename(src_root)), cache,
+        seen={it['rel'] for it in items})
+
+
 def _run_files(args, cache, writer=None):
     paths = []
     if args.files:
@@ -5391,25 +6161,27 @@ def _run_files(args, cache, writer=None):
         log.error('%s', T('bad_date', since))
         return 2
 
-    items = []
+    collect = args.collect_sources = writer is None and not getattr(args, 'no_sources', True)
+    items, unread = [], []      # unread: formats the tool cannot read, only packed
+    args.shown_names = _shown_names(paths)
+    paths = list(args.shown_names) if len(paths) > 1 else paths
     for p in paths:
         if not os.path.isfile(p):
             log.error('%s', T('file_missing', p))
             continue
         ext = os.path.splitext(p)[1].lower()
-        name = fs_text(os.path.basename(p))
+        name = args.shown_names[os.path.abspath(p)]
         kind = archive_kind(p)
         if kind in ('zip', 'tar'):
             found, old = expand_archive(os.path.abspath(p), name, cache)
             for it in old:
                 log.warning('%s', T('skip_legacy', it['rel']))
             items.extend(found)
+            unread.extend(old)
             continue
-        if kind == 'other':
-            log.warning('%s', T('arc_unsupported', ext))
-            continue
-        if ext in LEGACY_EXT:
-            log.warning('%s', T('skip_legacy', p))
+        if kind == 'other' or ext in LEGACY_EXT:
+            log.warning('%s', T('arc_unsupported', ext) if kind == 'other' else T('skip_legacy', p))
+            unread.append({'path': os.path.abspath(p), 'rel': name, 'size': os.path.getsize(p), 'ext': ext})
             continue
         if ext not in SUPPORTED_EXT:
             log.warning('%s', T('skip_unsupported', p))
@@ -5422,6 +6194,15 @@ def _run_files(args, cache, writer=None):
         items, filtered = _date_filter(items, since,
                                        getattr(args, 'time_basis', 'doc'), cache)
     valid = [it['path'] for it in items]
+    if not valid and unread and collect:
+        # nothing to convert, but files to keep
+        src_root = os.path.dirname(unread[0]['path'])
+        md_dir = os.path.abspath(args.outdir or os.path.join(src_root, T('out_dir_suffix')))
+        os.makedirs(md_dir, exist_ok=True)
+        res = _files_sources(args, md_dir, src_root, [], [], items, unread, lambda r: '', cache)
+        print('')
+        print_sources(res)
+        print_stats(sources=res['files'], sources_failed=int(bool(res['error'])))
 
     if not valid:
         if filtered:
@@ -5521,6 +6302,12 @@ def _run_files(args, cache, writer=None):
     else:
         ip = write_index(entries, md_dir, ts_end, src_root) if len(entries) > 1 else None
     write_manifest_all(entries, md_dir, images_saved=not getattr(args, 'no_images', False))
+    sources = None
+    if collect:
+        sources = _files_sources(args, md_dir, src_root, entries, dup_groups, items, unread,
+                                 lambda r: os.path.basename(ip) if merge else '', cache)
+        write_batch_report(entries, md_dir, ts_end, src_root, [], [], filtered=filtered, since=since,
+                           dup_groups=dup_groups, sources=sources)
 
     ok_n = sum(1 for e in entries if e['stat']['status'] == OK)
     fail_n = sum(1 for e in entries if e['stat']['status'] == FAILED)
@@ -5542,7 +6329,11 @@ def _run_files(args, cache, writer=None):
             finish(rp)
     elif ip:
         print(T('merged_at' if merge else 'index_at', os.path.basename(ip)))
-    print_stats(new=ok_n, failed=fail_n, dup=n_dup, chars=tot_c, images=tot_i)
+    if sources:
+        print_sources(sources)
+    print_stats(new=ok_n, failed=fail_n, dup=n_dup, chars=tot_c, images=tot_i,
+                sources=sources['files'] if sources else 0,
+                sources_failed=int(bool(sources and sources['error'])))
     return 0 if ok_n else 4
 
 
@@ -5579,6 +6370,10 @@ def build_parser():
                     help='do not export picture files; the anchors stay in the text')
     ap.add_argument('--sheets', action='store_true',
                     help='tile extracted pictures 4x4 into contact sheets (needs ImageMagick)')
+    ap.add_argument('--no-sources', action='store_true',
+                    help='do not pack the source files whose content is not all in the Markdown '
+                         '(pictures, drawings, scans, attachments not read, failures, unreadable '
+                         'formats) into a zip in the output folder')
     ap.add_argument('--batch', metavar='DIR', default=None,
                     help='batch mode: process every document in this folder')
     ap.add_argument('--no-recursive', action='store_true',
