@@ -2,6 +2,15 @@
 
 Releases follow VERSION; merging a version change to main publishes v<version> (.github/workflows/release.yml).
 
+## 2.10.0
+
+- Source files whose content is not all in the Markdown are packed, as they are, into `<name>_sources_YYYYMMDD-HHMM.zip` (`_原文件_` in Chinese) in the output folder: documents with pictures, drawn shapes, charts or SmartArt, PDFs with almost no text, attachments that were not read, sheets cut off at the row limit, failed conversions and formats the tool cannot read (`.msg`, `.vsd`, `.7z`, `.rar`). The source folders are kept, and `list.csv` names the md each file belongs to and why it was taken. More than about 1 GB makes several zips. On by default for folder batches, chosen files and incremental tasks; `--no-sources`, `-S` in incremental runs and "Collect source files" on the page turn it off. Library calls with a `writer` are unchanged. SPEC 3.10.
+- When packing fails, the conversion stands and the next run into the same output folder packs the files.
+- Pictures in a PDF are counted when pictures are not exported; before, the count was always 0.
+- Two PDFs without a text layer are no longer taken for copies of each other, and one of the same name in another folder no longer counts as moved.
+- Chosen files with the same name from different folders are told apart by their folder. Before, two identical ones were both left out.
+- New result lines `STAT sources`, `STAT sources_failed` and `SOURCES<TAB>n<TAB>total`; `--scan-only` adds the time to `LEGACY` lines. An unfinished merged run started by an earlier version starts again from the first batch.
+
 ## 2.9.1
 
 - Security: files attached to a PDF are saved one by one, by number, to a path doc2kb chooses. Before, `pdfdetach -saveall` wrote them under the names in the PDF, and a crafted name could lead outside the temporary folder and overwrite a file (CVE-2026-131842 and the earlier flaw fixed in poppler 24.03). This holds with every poppler version, the one in the Windows package included. Versions 2.7.0 to 2.9.0 are affected. The name is used for display only, without its folders; at most 1000 files are saved from one PDF, the rest are listed. SPEC 3.5.

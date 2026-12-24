@@ -954,6 +954,7 @@ dialog[open]{animation:dialog-in .16s cubic-bezier(.2,.8,.3,1)}
             <label for="taskDays" class="hint" data-t="days_label"></label>
             <input id="taskDays" type="number" min="1" max="36500" value="30" style="width:100px">
           </div>
+          <div class="check"><input id="taskSources" type="checkbox" checked><label for="taskSources"><span><span data-t="opt_sources"></span><small data-t="opt_sources_d"></small></span></label></div>
           <div class="actions">
             <button id="taskPreview" type="button" data-t="task_preview"></button>
             <button id="taskRun" class="primary" type="button" data-t="task_run"></button>
@@ -1130,6 +1131,7 @@ dialog[open]{animation:dialog-in .16s cubic-bezier(.2,.8,.3,1)}
   <div class="check"><input class="o-images" type="checkbox"><label><span><span data-t="opt_images"></span><small data-t="opt_images_d"></small></span></label></div>
   <div class="check"><input class="o-sheets" type="checkbox" disabled><label><span><span data-t="opt_sheets"></span><small class="o-sheets-hint"></small></span></label></div>
   <div class="check"><input class="o-dups" type="checkbox"><label><span><span data-t="opt_dups"></span><small data-t="opt_dups_d"></small></span></label></div>
+  <div class="check"><input class="o-sources" type="checkbox" checked><label><span><span data-t="opt_sources"></span><small data-t="opt_sources_d"></small></span></label></div>
 </template>
 
 <template id="resultTpl">
@@ -1321,7 +1323,7 @@ const S = {
     pdf_lossy: 'PDF files chosen: PDF loses embedded workbooks, vector graphics and heading levels. Use the original docx or pptx when you have it.',
     pdf_missing: '{0} PDF files will be skipped: pdftotext (poppler-utils) is not installed. Install it and run again to include them.',
     legacy_summary: '{0} legacy-format files are skipped (.msg / .vsd)',
-    legacy_hint: 'Save the mails as .eml in the mail program and run again.',
+    legacy_hint: 'Save the mails as .eml in the mail program and run again. With "Collect source files" on, they are packed as they are.',
     h_output: 'Output', out_label: 'Output folder (created when missing)',
     h_options: 'Options',
     opt_merge: 'Merge', opt_merge_d: 'Index and all text in one md.',
@@ -1332,6 +1334,7 @@ const S = {
     sheets_need_images: 'Tiles exported pictures 4×4 into numbered sheets. Needs "Export images".',
     sheets_no_tool: 'Needs ImageMagick (montage), which is not installed.',
     opt_dups: 'Keep every copy', opt_dups_d: 'By default files with the same bytes or text are kept once, the newest.',
+    opt_sources: 'Collect source files', opt_sources_d: 'Documents whose content is not all in the md (pictures, drawings, scans, attachments not read, failures, unreadable formats) go into a zip as they are, with a list.',
     existing_legend: 'Documents already converted in the output folder',
     existing_skip: 'Skip them and reuse the existing results', existing_redo: 'Convert everything again',
     existing_legend_merge: 'If the output folder holds an unfinished merged run',
@@ -1347,6 +1350,7 @@ const S = {
     progress: 'Document {0} of {1}: {2}',
     progress_batch: 'Batch {0} of {1}, document {2} of {3}: {4}',
     progress_last: 'Last document ({0}), then the report and index are written…',
+    progress_sources: 'Collecting source files: {0} of {1}…', sources_failed: 'The source files were not packed. The conversion is complete; the reason is below, and the next run into this folder packs them.',
     preparing: 'Preparing…',
     confirm_replace: 'The output folder {0} already holds:\n{1}\n\nThese files will be replaced. Start?',
     confirm_redo: 'All {0} md files already in {1} will be replaced by new conversions. Start?',
@@ -1462,7 +1466,7 @@ const S = {
     pdf_lossy: '选了 PDF：PDF 已丢失嵌入的 Excel 附件、矢量图和标题层级，能拿到原始 docx、pptx 时建议改用原始文件。',
     pdf_missing: '{0} 个 PDF 将被跳过：未安装 pdftotext（poppler-utils）。安装后重新运行即可纳入。',
     legacy_summary: '{0} 个旧版格式文件将被跳过（.msg / .vsd）',
-    legacy_hint: '请在邮件程序里另存为 .eml 后重新运行。',
+    legacy_hint: '请在邮件程序里另存为 .eml 后重新运行。勾选「归集原文件」时，这些文件会原样打包。',
     h_output: '输出', out_label: '输出目录（不存在时自动创建）',
     h_options: '选项',
     opt_merge: '合并输出', opt_merge_d: '索引与全部正文写进一个 md。',
@@ -1473,6 +1477,7 @@ const S = {
     sheets_need_images: '把导出的图片按 4×4 拼成带编号的大图，需先勾选「导出图片」。',
     sheets_no_tool: '需要 ImageMagick（montage 命令），本机未安装。',
     opt_dups: '保留全部副本', opt_dups_d: '默认字节或正文相同的文件只保留一份（文档时间最新的）。',
+    opt_sources: '归集原文件', opt_sources_d: '内容没有全部转成 md 的文档（有图片、形状画的图、扫描件、附件没转成功、转换失败、工具读不了的格式）原样打包成 zip，附对照清单。',
     existing_legend: '输出目录中已转换过的文档',
     existing_skip: '跳过，沿用已有结果', existing_redo: '全部重新转换',
     existing_legend_merge: '输出目录中如有未完成的合并运行',
@@ -1488,6 +1493,7 @@ const S = {
     progress: '第 {0}/{1} 份：{2}',
     progress_batch: '第 {0}/{1} 批，第 {2}/{3} 份：{4}',
     progress_last: '最后一份（{0}），随后写汇总与索引……',
+    progress_sources: '正在归集原文件：{0} / {1}……', sources_failed: '归集原文件失败。转换结果不受影响，原因见下方，下次运行到同一输出目录时会补上。',
     preparing: '准备中……',
     confirm_replace: '输出目录 {0} 中已有：\n{1}\n\n这些文件将被替换。确定开始？',
     confirm_redo: '{1} 中已有的 {0} 个 md 文件将被重新转换的结果替换。确定开始？',
@@ -1870,7 +1876,7 @@ function optionsBody(prefix) {
   const n = Number(opt(prefix, 'o-attmax').value);
   return {merge: opt(prefix, 'o-merge').checked, inline: opt(prefix, 'o-inline').checked,
           images: opt(prefix, 'o-images').checked, sheets: opt(prefix, 'o-sheets').checked,
-          keep_dups: opt(prefix, 'o-dups').checked,
+          keep_dups: opt(prefix, 'o-dups').checked, sources: opt(prefix, 'o-sources').checked,
           attach_max_chars: Number.isInteger(n) && n >= 0 ? n : -1};
 }
 function syncOptions() {
@@ -1924,6 +1930,7 @@ function renderConversion(card, job) {
   } else {
     kind = 'bad'; lines.push(t('done_error', job.rc));
   }
+  if (Number(st.sources_failed)) { lines.push(t('sources_failed')); if (kind === 'ok') kind = 'warn'; }
   if ((r.skipped_pdf || []).length) { lines.push(t('pdf_skipped', r.skipped_pdf.length)); if (kind === 'ok') kind = 'warn'; }
   if ((r.skipped_legacy || []).length) { lines.push(t('legacy_skipped', r.skipped_legacy.length)); if (kind === 'ok') kind = 'warn'; }
   say(q('.r-status'), lines.join('\n'), kind);
@@ -1955,11 +1962,13 @@ function renderTaskProgress(job) {
     say('tasksStatus', head + '\n' + t('task_scanning'), 'info');
     return;
   }
+  if (job.to_pack) { prog.value = Math.floor(job.packed * 100 / job.to_pack); say('tasksStatus', head + '\n' + t('progress_sources', job.packed, job.to_pack), 'info'); return; }
   prog.value = Math.floor((job.cur - 1) * 100 / job.total);
   say('tasksStatus', head + '\n' + (job.batches > 1 ? t('progress_batch', job.batch, job.batches, job.cur, job.total, job.current)
                                                      : t('progress', job.cur, job.total, job.current)), 'info');
 }
 function renderProgress(prog, line, job) {
+  if (job.to_pack) { prog.value = Math.floor(job.packed * 100 / job.to_pack); say(line, t('progress_sources', job.packed, job.to_pack), 'info'); return; }
   if (!job.total) { say(line, t('preparing'), 'info'); prog.removeAttribute('value'); return; }
   prog.value = Math.floor((job.cur - 1) * 100 / job.total);
   say(line, job.cur >= job.total && job.batch >= job.batches ? t('progress_last', job.current)
@@ -2036,7 +2045,7 @@ function renderScan(job) {
     say('scanStatus', t('scan_failed', last), 'bad');
     return;
   }
-  scan = {src: job.params.src, since: job.params.since, files: r.files};
+  scan = {src: job.params.src, since: job.params.since, files: r.files, unread: r.unread || []};
   say('scanStatus', r.files.length ? t('scan_done', r.files.length) : (r.filtered ? t('scan_none_filtered', r.filtered) : t('scan_none')),
       r.files.length ? 'ok' : 'warn');
   renderRows(r.files, scan);
@@ -2112,7 +2121,7 @@ $('run').addEventListener('click', () => {
   // every file ticked: the list is left out (it can be large) unless PDF files must be dropped from it
   const pdfDropped = status && !status.tools.pdftotext && rels.some(r => /\.pdf$/i.test(r));
   if (rels.length === scan.files.length && !pdfDropped) body.all = true;
-  else body.only = rels;
+  else { body.only = rels; body.unread = scan.unread; }
   startConversion(body, 'run', 'runStatus', 'batchResult');
 });
 function batchSize() {
@@ -2253,7 +2262,7 @@ function runTasks(names, dry) {
   $('tasksResult').hidden = true;
   say('tasksStatus', t('starting'), 'info');
   setBusy(true, 'tasks');
-  post('/api/tasks/run', {names: names, days: $('taskDays').value, dry_run: dry}).then(startPolling).catch(e => {
+  post('/api/tasks/run', {names: names, days: $('taskDays').value, dry_run: dry, sources: $('taskSources').checked}).then(startPolling).catch(e => {
     setBusy(false);
     say('tasksStatus', t('run_refused', e.message), 'bad');
   });
@@ -2283,7 +2292,7 @@ function renderTasksResult(job) {
     cellText(tr, r.name, 'name');
     const o = taskOutcome(r), td = document.createElement('td'); td.className = 'wrap';
     const head = document.createElement('div'); head.className = o[1]; head.textContent = o[0]; td.appendChild(head);
-    if (r.last_line && !r.dry_run) { const d = document.createElement('div'); d.textContent = r.last_line; td.appendChild(d); }
+    if (r.last_line && !r.dry_run) { const d = document.createElement('div'); d.textContent = r.last_line; d.style.whiteSpace = 'pre-line'; td.appendChild(d); }
     const lg = document.createElement('div'); lg.className = 'hint mono'; lg.textContent = t('out_log', r.log); td.appendChild(lg);
     tr.appendChild(td); tb.appendChild(tr);
     const det = document.createElement('details'), sum = document.createElement('summary'), pre = document.createElement('pre');
@@ -2414,6 +2423,7 @@ function setOptions(prefix, p) {
   opt(prefix, 'o-merge').checked = !!p.merge; opt(prefix, 'o-inline').checked = !!p.inline;
   opt(prefix, 'o-attmax').value = p.attach_max_chars === undefined ? 20000 : p.attach_max_chars;
   opt(prefix, 'o-images').checked = !!p.images; opt(prefix, 'o-dups').checked = !!p.keep_dups;
+  opt(prefix, 'o-sources').checked = p.sources !== false;
   syncOptions();
   opt(prefix, 'o-sheets').checked = !!p.sheets && !opt(prefix, 'o-sheets').disabled;
 }
@@ -2437,6 +2447,8 @@ function restoreJob(job) {
     $('filesOut').value = p.out || ''; filesOutEdited = true;
     setOptions('f', p);
     renderChosen();
+  } else if (job.kind === 'tasks') {
+    $('taskSources').checked = p.sources !== false;
   } else if (job.kind === 'dedup') {
     $('dedupTarget').value = p.target || '';
     $('dedupBase').value = (p.base || []).join('\n');

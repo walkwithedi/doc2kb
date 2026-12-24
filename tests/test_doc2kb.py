@@ -732,7 +732,7 @@ class BatchTest(Tmp):
 
     def args(self, src, *extra):
         return [sys.executable, CORE, "--batch", src, "-o", self.p("out"), "--merge", "--merge-name", "kb",
-                "--no-images", "--batch-size", "3", *extra]
+                "--no-images", "--no-sources", "--batch-size", "3", *extra]
 
     def test_volumes_and_duplicates_across_batches(self):
         src = self.make(7)

@@ -56,9 +56,11 @@ Double-click `文档转知识库.desktop` (on Windows `文档转知识库.pyw` o
 - **Incremental tasks**: each task is a card with its source → output folder and last run, and a status dot (green: has run, grey: not run yet, yellow: source folder missing). Add, edit and delete tasks (name, source folder, output folder), preview them, run the ticked ones or all. A task that never ran takes the documents changed in the last N days (default 30, set on the page). Tasks live in `~/.config/doc2kb/watch_tasks.conf`, the same file earlier versions used. While a task runs the page shows which task, its batch and the document being converted.
 - **Duplicate clean-up**, in three stages shown at the top: dry run (read only), check the report, clean up. "Clean up" becomes available only after a dry run that found duplicates; the original is backed up first as `<file>.bak-<date>-<time>`.
 
-`.msg` and `.vsd` files are listed and skipped.
+`.msg` and `.vsd` files are listed, not converted; with "Collect source files" on they are packed as they are.
 
 "Read attachments" (on by default) converts the attachments inside documents: objects embedded in docx, pptx, xlsx, doc and ppt files, mail attachments (zip archives and attached mails included) and files attached to a PDF (needs `pdfdetach` from poppler-utils). Each document lists its attachments with what became of each. An attachment of up to 20000 characters (set beside the option) is written into the text where it sits; a longer one becomes its own file, `attachments/<document>-<n>-<attachment>.md` (`附件/` in Chinese; in merged mode below `attachments/<merged name>/`), linked from the text. The same attachment is written out in full once per run; other places point to it. Attachments inside attachments are converted up to 3 levels deep; pictures in attachments are counted, not exported. Unticked, attachments are only listed.
+
+**Collect source files** (on by default): some content cannot become text, such as pictures, drawings made of shapes, charts, scans, attachments that could not be read and formats the tool cannot read. The documents concerned are packed as they are into `<name>_sources_<date>-<time>.zip` in the output folder, in their source folders, with `list.csv` naming the md each belongs to and why it was taken. Documents whose text has everything are not taken; a document with nothing but small icons, dividers or repeated logos counts as such. More than about 1 GB makes several zips; earlier zips are never removed. When packing fails the conversion stands, and the next run into the same folder makes up for it. Vector drawings inside a PDF cannot be recognised.
 
 Large folders are converted in batches ("Files per batch", default 1000; 0 = one batch), so tens of thousands of documents run at a steady pace. In merged mode each batch becomes a volume, `<name>-01.md`, `<name>-02.md`, …, with `<name>-index.md` naming the volume of each document; duplicates are found across all batches. A cancelled merged run keeps its finished batches: start it again with the same folders and options and it continues with the first unfinished batch (or choose "Start again from the first batch"). Reloading the page shows the running or latest task again with its settings, progress and result.
 
@@ -91,6 +93,7 @@ Options (each long option has a one-letter short form; type the short ones):
 | `-i` / `-I` | export / do not export pictures (default: text only, faster) |
 | `-E` | do not convert attachments; only list them |
 | `-a N` | an attachment longer than N characters becomes its own file (default 20000) |
+| `-S` | do not collect source files into a zip |
 | `-x SUFFIX` | output name suffix (default `incremental`, `增量` in Chinese) |
 | `-b N` | files per batch (default 1000; 0 = one batch); more files are written as volumes `…-01.md`, `…-02.md` with an index of all volumes |
 | `-n` | only list what would be processed (dry run) |
@@ -118,12 +121,13 @@ python3 doc2kb_core.py --batch SOURCE -o OUTPUT --merge --batch-size 500   # vol
 python3 doc2kb_core.py --files list.txt -o OUTPUT          # the files named in a list
 python3 doc2kb_core.py report.docx -o OUTPUT --lang zh     # one file, Chinese labels
 python3 doc2kb_core.py mail.eml -o OUTPUT --attach-max-chars 5000   # attachments over 5000 characters in their own file
+python3 doc2kb_core.py --batch SOURCE -o OUTPUT --no-sources   # without the zip of source files
 python3 doc2kb_core.py -h                                  # every option
 ```
 
 Other tools can import `doc2kb_core.py` and write output of their own through `build_parser()` and the `writer` argument of `run_batch()` / `run_files()`; SPEC.md, section 5.6, describes the interface.
 
-Besides the human summary, batch runs print `STAT<TAB>key<TAB>value` lines (new, kept, failed, written, dup, moved, chars, images) `BATCH<TAB>k<TAB>n` at the start of each batch, and `FAILED<TAB>path` lines for scripts. SPEC.md, section 5.1a, describes batches, volumes and how an unfinished merged run continues (`--force` starts it again).
+Besides the human summary, batch runs print `STAT<TAB>key<TAB>value` lines (new, kept, failed, written, dup, moved, chars, images, sources, sources_failed) `BATCH<TAB>k<TAB>n` at the start of each batch, and `FAILED<TAB>path` lines for scripts. SPEC.md, section 5.1a, describes batches, volumes and how an unfinished merged run continues (`--force` starts it again).
 
 ### Cleaning up duplicates after a folder move
 
@@ -170,6 +174,7 @@ On Windows it works the same way; the files are replaced after the service has q
 - Archives: `.zip`, `.tar`, `.tar.gz`/`.tgz`, `.tar.bz2`/`.tbz2`, `.tar.xz`/`.txz` are read like folders. The documents inside appear as `pack.zip/a/report.docx` in the scan, the index and the report, and work with `--only` and incremental tasks; an archive can also be named directly (`python3 doc2kb_core.py pack.zip`). Archives inside archives are opened up to 3 levels deep. Members are unpacked into a private temporary folder that is removed when the run ends; nothing is written next to the archive and member paths never leave it. Encrypted members, members over 512 MB unpacked, more than 2 GB of documents in one archive, damaged archives and `.7z`/`.rar` (no standard-library reader) are listed as failed with the reason. Zip names written by Chinese Windows without the UTF-8 flag are decoded as GBK.
 - Duplicates, within one run: files with identical bytes (SHA-256, archive members included) are parsed once, preferring a copy whose output exists, then one outside any archive, then the first path; files whose extracted text is identical are then kept once (newest document time). Both kinds are listed in the report's "Duplicate files" section and in a note at the top of the kept copy. `-D` keeps every copy. Across runs, incremental tasks skip text already filed (see above).
 - Attachments: objects embedded in docx, pptx, xlsx, doc and ppt files (workbooks, documents, legacy Office files, OLE packages), mail attachments and files attached to a PDF are converted by their real type (from the content, not the extension). Each document lists them in a table (name, size, type, result). Text up to the limit (`--attach-max-chars`, default 20000) goes into the document; longer text goes to its own file under `attachments/`, linked. The same content is written out in full once per run, decided after duplicate documents were removed; the other places point to it. Nesting stops after 3 levels and at 100 MB; what cannot be read gets a note in place and its reason in the list. `--no-inline` (`-E`) only lists them.
+- Source files: documents whose content is not all in the Markdown are packed as they are, with a list; SPEC.md, section 3.10, says what is taken, how it is decided and what the list holds. `--no-sources` (`-S`) turns it off.
 - Merged output (index plus every text in one Markdown file) by default; one file per document as an option.
 - Incremental mode keeps the time of the last successful run as its watermark; every successful run moves it. A file counts as changed by the latest of its file system modification time, change time and the document's own time, so old files newly copied in are found.
 
