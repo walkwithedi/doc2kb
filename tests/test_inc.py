@@ -1,6 +1,7 @@
 """Tests for the incremental command-line mode, doc2kb_inc.py, run directly (as on Windows).
 doc2kb.sh only starts it; test_doc2kb.ShellTest covers the same flows through the script.
 Standard library only: python3 -m unittest discover tests"""
+import datetime
 import io
 import os
 import re
@@ -15,6 +16,7 @@ TESTS = os.path.dirname(os.path.abspath(__file__))
 INC = os.path.join(ROOT, "doc2kb_inc.py")
 sys.path.insert(0, TESTS)
 sys.path.insert(0, ROOT)
+import doc2kb_core as core  # noqa: E402
 import doc2kb_fixtures as fx  # noqa: E402
 import doc2kb_inc as inc  # noqa: E402
 
@@ -37,6 +39,38 @@ class IncTest(unittest.TestCase):
         e.update(env or {})
         return subprocess.run([sys.executable, INC, *args], capture_output=True, text=True, encoding="utf-8",
                               errors="replace", env=e)
+
+    def scan(self, days):
+        """What an incremental run finds since `days` from now, without opening a document."""
+        since = (datetime.datetime.now() + datetime.timedelta(days=days)).strftime("%Y-%m-%d %H:%M")
+        opened = AssertionError("a document was opened to decide whether it changed")
+        with mock.patch.object(core, "read_doc_modified", side_effect=opened), \
+                mock.patch.object(core.ArchiveCache, "local", side_effect=opened), \
+                mock.patch.object(core.subprocess, "run", side_effect=opened):
+            found, legacy, old = core.scan_dir(self.src, since=since, time_basis="newest")
+        return ([it["rel"].replace(os.sep, "/") for it in found], [it["old"] for it in legacy],
+                [it["rel"].replace(os.sep, "/") for it in old])
+
+    def test_changes_are_found_without_opening_files(self):
+        src = lambda name: os.path.join(self.src, name)  # noqa: E731
+        fx.docx(src("a.docx"), english=True)
+        fx.pdf(src("b.pdf"), ["Text."])
+        fx.mail_with(src("c.eml"), "Subject", "Body", [])
+        with open(src("d.zip"), "wb") as f:
+            f.write(fx.zip_bytes({"in/e.docx": fx.docx_bytes(["Text."])}))
+        with open(src("f.msg"), "wb") as f:
+            f.write(b"x")
+        names = ["a.docx", "b.pdf", "c.eml", "d.zip/in/e.docx"]
+        self.assertEqual(self.scan(-1), (names, [False], []))
+        self.assertEqual(self.scan(1), ([], [True], names))
+
+    def test_only_file_system_times_decide(self):
+        copied, ahead = os.path.join(self.src, "copied.docx"), os.path.join(self.src, "ahead.docx")
+        fx.docx(copied, english=True, modified="2020-01-01T00:00:00Z")
+        os.utime(copied, (1577836800, 1577836800))      # last edited long ago, copied in now
+        fx.docx(ahead, english=True, modified="2099-01-01T00:00:00Z")
+        self.assertEqual(self.scan(-1)[0], ["ahead.docx", "copied.docx"])
+        self.assertEqual(self.scan(1)[0], [])
 
     def test_watermark_flow(self):
         for i in range(2):

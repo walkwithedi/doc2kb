@@ -3346,28 +3346,18 @@ def read_doc_modified(path):
 
 
 def detect_modified(path):
-    """Time used to detect changes in incremental runs: the latest of
+    """Time used to detect changes in incremental runs: the later of
       - the file system modification time (content rewritten)
       - the file system change time (file copied in, moved, permissions changed)
-      - the document's own time (original edit)
-    so both new files in the folder and changed files are found.
-    Only used for filtering; the md header still shows read_doc_modified."""
-    cands = []
+    so both new files in the folder and changed files are found. The file is not opened: every file
+    of the folder is checked on every run, and one written here is never older than the document's
+    own time. Only used for filtering; the md header still shows read_doc_modified."""
     try:
         st = os.stat(path)
-        cands.append(datetime.datetime.fromtimestamp(st.st_mtime))
-        cands.append(datetime.datetime.fromtimestamp(st.st_ctime))
-    except OSError:
-        pass  # no file system time; the document time alone decides
-    doc_t, _ = read_doc_modified(path)
-    if doc_t:
-        try:
-            cands.append(datetime.datetime.strptime(doc_t, '%Y-%m-%d %H:%M'))
-        except ValueError:
-            pass  # unexpected format; the file system times decide
-    if not cands:
+        return (datetime.datetime.fromtimestamp(max(st.st_mtime, st.st_ctime)).strftime('%Y-%m-%d %H:%M'),
+                'newest')
+    except (OSError, OverflowError, ValueError):
         return '', 'unknown'
-    return max(cands).strftime('%Y-%m-%d %H:%M'), 'newest'
 
 
 # ================================================================ scanning
@@ -3381,11 +3371,11 @@ def _date_filter(items, since, time_basis, cache):
     kept, filtered = [], []
     for it in items:
         try:
-            mt, msrc = item_modified(it, cache, time_basis, since)
+            mt, msrc = item_modified(it, cache, time_basis)
         except ArchiveError as e:
             it.update(_error_item(it['rel'], it['path'], it['ext'], T('arc_bad', e)))
             it.pop('arc', None)
-            mt, msrc = item_modified(it, cache, time_basis, since)
+            mt, msrc = item_modified(it, cache, time_basis)
         it['mtime'] = mt
         it['mtime_src'] = msrc
         # mt is 'YYYY-MM-DD HH:MM'; since compares by day or by minute
@@ -3457,7 +3447,7 @@ def _scan_dir(root, recursive, since, time_basis, cache):
         # listed whatever their time; it decides whether a run packs them (source files to keep)
         for it in legacy:
             try:
-                it['mtime'] = item_modified(it, cache, time_basis, since)[0]
+                it['mtime'] = item_modified(it, cache, time_basis)[0]
             except ArchiveError as e:
                 log.debug('%s: %s', it['rel'], e)
                 it['mtime'] = ''
@@ -3765,23 +3755,15 @@ def item_source(it, cache):
     return it['path']
 
 
-def item_modified(it, cache, time_basis='doc', since=None):
-    """(time, source) of a scan item for the date filter. For an archive member the 'newest'
-    basis also counts the archive's own file times; when those are already older than since
-    the member is not unpacked (a member cannot be newer than the archive that holds it)."""
+def item_modified(it, cache, time_basis='doc'):
+    """(time, source) of a scan item for the date filter. With the 'newest' basis an archive member
+    has the archive's file times (a member cannot be newer than the archive that holds it), so
+    nothing is unpacked to decide."""
+    if time_basis == 'newest':
+        return detect_modified(it['path'])
     if not it.get('arc') or it.get('error'):
-        if time_basis == 'newest':
-            return detect_modified(it['path'])
         return read_doc_modified(it['path'])
-    outer_t = ''
-    if time_basis == 'newest':
-        outer_t, _ = detect_modified(it['arc'][0])
-        if since and outer_t and outer_t[:len(since)] < since:
-            return outer_t, 'newest'
-    mt, msrc = read_doc_modified(cache.local(*it['arc']))
-    if time_basis == 'newest':
-        return max(mt, outer_t), 'newest'
-    return mt, msrc
+    return read_doc_modified(cache.local(*it['arc']))
 
 
 def sha256_file(path):
@@ -6387,8 +6369,8 @@ def build_parser():
                          'are kept once)')
     ap.add_argument('--time-basis', choices=['doc', 'newest'], default='doc',
                     help='what --since compares: doc = the document\'s own time (default); '
-                         'newest = the latest of file system and document times, '
-                         'which also finds files newly copied in')
+                         'newest = the later of the file system modification and change times, '
+                         'which also finds files newly copied in and opens no file')
     ap.add_argument('--since', metavar='DATE', default=None,
                     help='only documents changed on or after DATE, '
                          'YYYY-MM-DD or "YYYY-MM-DD HH:MM"')

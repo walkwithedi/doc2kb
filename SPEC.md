@@ -738,13 +738,18 @@ range (and exit with a distinct code, so a caller can start with a default range
 
 **Which time decides (essential)**: a file copied into the folder keeps its document property time,
 which can be older than the watermark; deciding by that time would **miss newly copied files**. Use
-**the latest of three times**:
+**the later of two times**:
 
 - file system modification time (content rewritten)
 - file system change time (file copied in or moved)
-- document property time
 
-so both new files in the folder and edited files are found.
+so both new files in the folder and edited files are found. A document inside an archive has the
+archive's times.
+
+**Do not open files to decide**: every run checks every file of the folder, so reading the property time
+(unpacking a member, starting `pdfinfo` for a PDF) would make a run with nothing new as slow as the folder
+is large. The property time adds nothing here: a file is written after its content was last edited, so the
+property time is the latest only when a clock was wrong or the time was recorded without its zone.
 
 **Keep them apart**: this "detection time" is only for **filtering**; the "document last modified" in the
 header remains the document property time (how current the content is).
@@ -971,5 +976,5 @@ missing, what to install, or which alternative to use) instead of failing halfwa
 | anchor | the text marker of a picture's position |
 | hard gap | content known to be unreadable automatically; needs a manual step |
 | encoded word | non-ASCII text in a mail header encoded with Base64 or similar |
-| detection time | the time used to filter incremental runs (latest of three) |
+| detection time | the time used to filter incremental runs (the later of the two file system times) |
 | document property time | the time recorded in the document's metadata; how current the content is |
