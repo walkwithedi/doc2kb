@@ -2,6 +2,10 @@
 
 Releases follow VERSION; merging a version change to main publishes v<version> (.github/workflows/release.yml).
 
+## 2.10.1
+
+- Incremental runs find changed files much faster in folders with many files: what changed is decided by the file system modification and change times only, without opening any file. Before, each run opened every document for its own time, once to list the changes and once more to convert, and started `pdfinfo` for every PDF. Documents in an archive are decided by the archive's times and are not unpacked for it. Newly copied and edited files are found as before; the document time shown in the md is unchanged. A document whose own time is later than both file system times (a wrong clock, a time recorded without its zone) no longer counts as changed because of it. SPEC, "Which time decides".
+
 ## 2.10.0
 
 - Source files whose content is not all in the Markdown are packed, as they are, into `<name>_sources_YYYYMMDD-HHMM.zip` (`_原文件_` in Chinese) in the output folder: documents with pictures, drawn shapes, charts or SmartArt, PDFs with almost no text, attachments that were not read, sheets cut off at the row limit, failed conversions and formats the tool cannot read (`.msg`, `.vsd`, `.7z`, `.rar`). The source folders are kept, and `list.csv` names the md each file belongs to and why it was taken. More than about 1 GB makes several zips. On by default for folder batches, chosen files and incremental tasks; `--no-sources`, `-S` in incremental runs and "Collect source files" on the page turn it off. Library calls with a `writer` are unchanged. SPEC 3.10.

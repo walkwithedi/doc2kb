@@ -97,8 +97,8 @@ HELP_ZH = '''doc2kb_inc.py（doc2kb.sh 带参数时运行它）— 文档转知�
 提取合并成一个带日期的 md 文件。无新增时静默退出，不产生空文件。
 
 增量判定:
-  取文件系统修改时间、文件系统状态变更时间（Windows 上为创建时间）、文档内部属性时间三者中最晚的一个，
-  因此「新拷入的文件」和「已有文件被改动」都能捕获。
+  取文件系统修改时间与文件系统状态变更时间（Windows 上为创建时间）中较晚的一个，
+  因此「新拷入的文件」和「已有文件被改动」都能捕获；判定时不打开文件。
   md 头部展示的「文档最后修改」仍是文档内部属性时间，代表内容本身的新旧。
 
 时间范围（二选一）:
@@ -158,9 +158,9 @@ Usage:
 Scans SOURCE for documents changed since the last run (or within the last N days) and merges them
 into one dated md. With nothing new it exits quietly and writes no empty file.
 
-What counts as changed: the latest of the file system modification time, the file system change
-time (the creation time on Windows) and the document's own time. Files newly copied into the folder
-and edited files are both found, even when a copied file was last edited long ago. The "Document
+What counts as changed: the later of the file system modification time and the file system change
+time (the creation time on Windows). Files newly copied into the folder and edited files are both
+found, even when a copied file was last edited long ago; no file is opened to decide. The "Document
 last modified" shown in the md header is still the document's own time.
 
 Time range (one of):
