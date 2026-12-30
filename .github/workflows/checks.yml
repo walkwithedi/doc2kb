@@ -54,7 +54,7 @@ jobs:
         run: |
           Remove-Item -Recurse -ErrorAction SilentlyContinue HKLM:\SOFTWARE\Python, HKCU:\SOFTWARE\Python
           python tests/smoke_windows.py dist/doc2kb-test-windows.zip
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: doc2kb-windows
           path: dist/doc2kb-test-windows.zip
